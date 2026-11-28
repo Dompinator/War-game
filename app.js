@@ -202,6 +202,39 @@
   let mpRoomId = null;
   let mpPollTimer = null;
   let mpLastVersion = -1;
+  let mpLastLobbyAt = 0;
+  let mpMapRevision = -1;
+  let mpLastBuildingsJson = "";
+  let mpVisualFrame = 0;
+  let mpLastSnapshotAt = 0;
+
+  function scheduleMultiplayerUnitAnimation() {
+    if (mpVisualFrame) return;
+    const frame = now => {
+      mpVisualFrame = 0;
+      let armiesChanged = false, shipsChanged = false, planesChanged = false, active = false;
+      for (const [items, flag] of [[S.armies, "army"], [S.ships, "ship"], [S.planes, "plane"]]) {
+        for (const unit of items) {
+          const tween = unit.mpTween;
+          if (!tween) continue;
+          const t = Math.max(0, Math.min(1, (now - tween.start) / tween.duration));
+          unit.lon = tween.fromLon + (tween.toLon - tween.fromLon) * t;
+          unit.lat = tween.fromLat + (tween.toLat - tween.fromLat) * t;
+          if (t >= 1) unit.mpTween = null;
+          else active = true;
+          if (flag === "army") armiesChanged = true;
+          else if (flag === "ship") shipsChanged = true;
+          else planesChanged = true;
+        }
+      }
+      if (armiesChanged) renderArmies();
+      if (shipsChanged) renderShips();
+      if (planesChanged) renderPlanes();
+      if (active) mpVisualFrame = requestAnimationFrame(frame);
+      else renderRail();
+    };
+    mpVisualFrame = requestAnimationFrame(frame);
+  }
   async function mpRequest(action, data = {}) {
     const maxConflictRetries = action === "command" ? 8 : 0;
     for (let attempt = 0; ; attempt++) {
@@ -226,24 +259,63 @@
   }
   function applyServerWorld(state, version) {
     if (!state || state.phase !== "running" || version < mpLastVersion) return;
+    const now = performance.now();
+    const snapshotDuration = mpLastSnapshotAt ? Math.max(250, Math.min(1400, now - mpLastSnapshotAt)) : 900;
+    mpLastSnapshotAt = now;
     mpLastVersion = version;
-    const mapProvs = new Map((state.map?.provinces || []).map(p => [String(p.pid), p]));
-    for (const p of S.provs) {
-      const remote = mapProvs.get(String(p.pid));
-      if (remote && remote.owner && nation(remote.owner)) {
-        p.owner = remote.owner; p.annexed = !!remote.annexed; p.takenFrom = remote.takenFrom || null;
+
+    // The map is static for most ticks. Only rebuild expensive SVG layers when ownership actually changes.
+    let mapChanged = false;
+    if (Array.isArray(state.map?.provinces)) {
+      const mapProvs = new Map(state.map.provinces.map(p => [String(p.pid), p]));
+      for (const p of S.provs) {
+        const remote = mapProvs.get(String(p.pid));
+        if (remote && remote.owner && nation(remote.owner) &&
+            (p.owner !== remote.owner || !!p.annexed !== !!remote.annexed || (p.takenFrom || null) !== (remote.takenFrom || null))) {
+          p.owner = remote.owner; p.annexed = !!remote.annexed; p.takenFrom = remote.takenFrom || null;
+          mapChanged = true;
+        }
       }
+      if (state.mapRevision != null) mpMapRevision = Number(state.mapRevision);
     }
+
     const buildings = state.buildings || [];
-    const convert = b => ({ ...b, cid: b.nationId, provId: b.provinceId });
-    S.cities = buildings.filter(b => b.kind === "city").map(convert);
-    S.factories = buildings.filter(b => b.kind === "factory").map(convert);
-    S.universities = buildings.filter(b => b.kind === "university").map(convert);
-    S.docks = buildings.filter(b => b.kind === "dock").map(convert);
-    S.airbases = buildings.filter(b => b.kind === "airbase").map(convert);
-    S.armies = (state.armies || []).map(a => ({ ...a, cid: a.nationId, inf: a.infantry, lvl: 1, moving: false }));
-    S.ships = (state.ships || []).map(x => ({ ...x, cid: x.nationId }));
-    S.planes = (state.planes || []).map(x => ({ ...x, cid: x.nationId }));
+    const buildingsJson = JSON.stringify(buildings);
+    const buildingsChanged = buildingsJson !== mpLastBuildingsJson;
+    if (buildingsChanged) {
+      mpLastBuildingsJson = buildingsJson;
+      const convert = b => ({ ...b, cid: b.nationId, provId: b.provinceId });
+      S.cities = buildings.filter(b => b.kind === "city").map(convert);
+      S.factories = buildings.filter(b => b.kind === "factory").map(convert);
+      S.universities = buildings.filter(b => b.kind === "university").map(convert);
+      S.docks = buildings.filter(b => b.kind === "dock").map(convert);
+      S.airbases = buildings.filter(b => b.kind === "airbase").map(convert);
+    }
+
+    const mergeUnits = (incoming, current, kind) => {
+      const previous = new Map(current.map(x => [String(x.id), x]));
+      return (incoming || []).map(remote => {
+        const unit = previous.get(String(remote.id)) || {};
+        const fromLon = Number(unit.lon ?? remote.lon), fromLat = Number(unit.lat ?? remote.lat);
+        const toLon = Number(remote.lon), toLat = Number(remote.lat);
+        Object.assign(unit, remote, { cid: remote.nationId });
+        if (Number.isFinite(toLon) && Number.isFinite(toLat) &&
+            (Math.abs(toLon - fromLon) > 0.00001 || Math.abs(toLat - fromLat) > 0.00001)) {
+          unit.lon = fromLon; unit.lat = fromLat;
+          unit.mpTween = { fromLon, fromLat, toLon, toLat, start: now, duration: snapshotDuration };
+          unit.moving = !!remote.target;
+        } else {
+          unit.mpTween = null;
+          unit.lon = toLon; unit.lat = toLat;
+          unit.moving = !!remote.target;
+        }
+        if (kind === "army") { unit.inf = remote.infantry; unit.lvl = 1; }
+        return unit;
+      });
+    };
+    S.armies = mergeUnits(state.armies, S.armies, "army");
+    S.ships = mergeUnits(state.ships, S.ships, "ship");
+    S.planes = mergeUnits(state.planes, S.planes, "plane");
     S.nukes = (state.nukes || []).map(x => ({ ...x, cid: x.nationId }));
     S.pairRel = new Map(Object.entries(state.relations || {}));
     if (S.player) {
@@ -256,20 +328,27 @@
     }
     S.startedAt = Date.now() - (Number(state.tick) || 0) * 1000;
     S.phase = "play";
-    paint(); rebuildBorders(); recomputeNeighbours(); renderAssets();
-    renderHUD(); renderArmies(); renderShips(); renderPlanes(); renderRail(); renderAlerts();
+    if (mapChanged) { paint(); rebuildBorders(); recomputeNeighbours(); }
+    if (buildingsChanged) renderAssets();
+    renderHUD();
+    renderArmies(); renderShips(); renderPlanes(); renderRail(); renderAlerts();
+    scheduleMultiplayerUnitAnimation();
     $('#setup').classList.add('hidden');
     document.body.classList.remove('setup-open');
   }
   async function pollMultiplayer() {
     try {
-      const lobby = await mpRequest("lobby");
-      updateLobby((lobby.players || []).map(p => ({ id: p.user_id || p.display_name, host: p.role === "host", name: p.display_name, cid: p.nation_id })));
-      if (lobby.room.status === "running") {
-        const snap = await mpRequest("state");
-        if (S.pick && !S.player) S.player = S.pick;
-        if (snap.version !== mpLastVersion) applyServerWorld(snap.state, Number(snap.version));
+      const now = Date.now();
+      if (!mpLastLobbyAt || now - mpLastLobbyAt >= 5000) {
+        const lobby = await mpRequest("lobby");
+        mpLastLobbyAt = now;
+        updateLobby((lobby.players || []).map(p => ({ id: p.user_id || p.display_name, host: p.role === "host", name: p.display_name, cid: p.nation_id })));
+        if (lobby.room.status !== "running") return;
       }
+      const snap = await mpRequest("state", { sinceVersion: mpLastVersion, mapRevision: mpMapRevision });
+      if (snap.unchanged) return;
+      if (S.pick && !S.player) S.player = S.pick;
+      if (snap.version !== mpLastVersion) applyServerWorld(snap.state, Number(snap.version));
     } catch (e) { console.warn("Multiplayer poll:", e.message); }
   }
   async function startServerGame() {
@@ -6072,7 +6151,7 @@
     setHint(isHost ? `Room ${code} created — share the code and choose a nation.` : `Joined room ${code}. Choose a nation.`, true);
     if (mpPollTimer) clearInterval(mpPollTimer);
     await pollMultiplayer();
-    mpPollTimer = setInterval(pollMultiplayer, 900);
+    mpPollTimer = setInterval(pollMultiplayer, 300);
   }
 
   function updateLobby(players) {
