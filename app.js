@@ -10,7 +10,7 @@
     infBatch: 1,
     navyCost: 15,
     warPP: 15,
-    allyPP: 40,
+    allyPP: 15,
     peacePP: 10,
     passagePP: 5,
     startRes: 200,
@@ -147,25 +147,25 @@
       label: 'Democratic', blurb: 'elected rule',
       hue: 212, sat: 56, light: 46,
       note: 'Treaties come easily, wars are expensive to sell at home.',
-      war: 20, ally: 35,
+      war: 20, ally: 15,
     },
     communist: {
       label: 'Communist', blurb: 'one-party rule',
       hue: 0, sat: 66, light: 42,
       note: 'Fellow socialist states are quick to sign. Old rivals will not.',
-      war: 15, ally: 30,
+      war: 15, ally: 15,
     },
     nationalist: {
       label: 'Nationalist', blurb: 'strongman rule',
       hue: 22, sat: 58, light: 38,
       note: 'War is easy to declare. Alliances are harder to sell.',
-      war: 10, ally: 45,
+      war: 10, ally: 15,
     },
     nonaligned: {
       label: 'Non-aligned', blurb: 'neutral course',
       hue: 158, sat: 26, light: 44,
       note: 'Nobody loves you, nobody hates you. Borders open a little easier.',
-      war: 15, ally: 40,
+      war: 15, ally: 15,
     },
   };
   const IDEO_ORDER = ['democratic', 'communist', 'nationalist', 'nonaligned'];
@@ -602,7 +602,7 @@
   const ideoCost = (ideo, kind) => {
     const I = IDEOLOGIES[ideo] || IDEOLOGIES.nonaligned;
     if (kind === 'war') return I.war;
-    if (kind === 'ally') return I.ally;
+    if (kind === 'ally') return CONFIG.allyPP;
     return CONFIG[kind === 'peace' ? 'peacePP' : 'passagePP'];
   };
   const polCost = (kind) => ideoCost(playerIdeo(), kind);
