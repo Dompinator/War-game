@@ -198,6 +198,82 @@
   const SUPABASE_KEY = 'sb_publishable_9Ireow3gCclg7w1ObLwvLQ_nkAdKrId';
   let supabase = null;
   let roomChannel = null;
+  let mpSessionToken = null;
+  let mpRoomId = null;
+  let mpPollTimer = null;
+  let mpLastVersion = -1;
+  async function mpRequest(action, data = {}) {
+    const response = await fetch(SUPABASE_URL + "/functions/v1/war-game-api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY, ...(mpSessionToken ? { "Authorization": "Bearer " + mpSessionToken } : {}) },
+      body: JSON.stringify({ action, ...data })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Multiplayer server request failed");
+    return result;
+  }
+  function applyServerWorld(state, version) {
+    if (!state || state.phase !== "running" || version < mpLastVersion) return;
+    mpLastVersion = version;
+    const mapProvs = new Map((state.map?.provinces || []).map(p => [String(p.pid), p]));
+    for (const p of S.provs) {
+      const remote = mapProvs.get(String(p.pid));
+      if (remote && remote.owner && nation(remote.owner)) {
+        p.owner = remote.owner; p.annexed = !!remote.annexed; p.takenFrom = remote.takenFrom || null;
+      }
+    }
+    const buildings = state.buildings || [];
+    const convert = b => ({ ...b, cid: b.nationId, provId: b.provinceId });
+    S.cities = buildings.filter(b => b.kind === "city").map(convert);
+    S.factories = buildings.filter(b => b.kind === "factory").map(convert);
+    S.universities = buildings.filter(b => b.kind === "university").map(convert);
+    S.docks = buildings.filter(b => b.kind === "dock").map(convert);
+    S.airbases = buildings.filter(b => b.kind === "airbase").map(convert);
+    S.armies = (state.armies || []).map(a => ({ ...a, cid: a.nationId, inf: a.infantry, lvl: 1, moving: false }));
+    S.ships = (state.ships || []).map(x => ({ ...x, cid: x.nationId }));
+    S.planes = (state.planes || []).map(x => ({ ...x, cid: x.nationId }));
+    S.nukes = (state.nukes || []).map(x => ({ ...x, cid: x.nationId }));
+    S.pairRel = new Map(Object.entries(state.relations || {}));
+    if (S.player) {
+      S.res = Number(state.resources?.[S.player]) || 0;
+      S.rp = Number(state.research?.[S.player]) || 0;
+      S.pp = Number(state.politicalPower?.[S.player]) || CONFIG.startPP;
+      S.productivity = Number(state.productivity?.[S.player]) || 100;
+      S.research = state.researchUnlocked?.[S.player] || { freedom:true, factory6:false, uni6:false, docks:false, airbase:false, fighter:false, nuke:false };
+      S.research6 = !!S.research.factory6;
+    }
+    S.startedAt = Date.now() - (Number(state.tick) || 0) * 1000;
+    S.phase = "play";
+    paint(); rebuildBorders(); recomputeNeighbours(); renderAssets();
+    renderHUD(); renderArmies(); renderShips(); renderPlanes(); renderRail(); renderAlerts();
+    $('#setup').classList.add('hidden');
+    document.body.classList.remove('setup-open');
+  }
+  async function pollMultiplayer() {
+    try {
+      const lobby = await mpRequest("lobby");
+      updateLobby((lobby.players || []).map(p => ({ id: p.user_id || p.display_name, host: p.role === "host", name: p.display_name, cid: p.nation_id })));
+      if (lobby.room.status === "running") {
+        const snap = await mpRequest("state");
+        if (S.pick && !S.player) S.player = S.pick;
+        if (snap.version !== mpLastVersion) applyServerWorld(snap.state, Number(snap.version));
+      }
+    } catch (e) { console.warn("Multiplayer poll:", e.message); }
+  }
+  async function startServerGame() {
+    if (!S.pick) { toast("Choose a nation first", "warn"); return; }
+    try {
+      const map = {
+        nations: [...S.nations.values()].map(n => ({ id:n.id, name:n.name, cca2:n.cca2, color:n.color, ideo:n.ideo })),
+        provinces: S.provs.map(p => ({ pid:p.pid, cid:p.cid, owner:p.owner || p.cid, annexed:false, takenFrom:null, name:p.name, center:p.center }))
+      };
+      const result = await mpRequest("start", { map });
+      S.player = S.pick;
+      applyServerWorld(result.state, Number(result.version));
+      toast("Shared Supabase world started", "ok");
+    } catch (e) { toast(e.message, "warn"); }
+  }
+
   if (window.supabase) {
     supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
   }
@@ -606,6 +682,12 @@
       toast(`${node.name} requires ${node.cost} RP`, 'warn');
       return false;
     }
+    if (S.multiplayer) {
+      mpRequest("command", { type: "research", payload: { id } })
+        .then(() => { mpLastVersion = -1; pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
+      return true;
+    }
     S.rp -= node.cost;
     S.research[id] = true;
     if (id === 'factory6') S.research6 = true;
@@ -665,6 +747,12 @@
   }
   function setRel(a, b, val) {
     if (!a || !b || a === b) return;
+    if (S.multiplayer && (a === S.player || b === S.player)) {
+      const targetNation = a === S.player ? b : a;
+      mpRequest("command", { type: "set_relation", payload: { targetNation, relation: val } })
+        .then(() => { mpLastVersion = -1; pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
+    }
     S.pairRel.set(relKey(a, b), val);
     if (a === S.player) S.rel.set(b, val);
     else if (b === S.player) S.rel.set(a, val);
@@ -2056,6 +2144,21 @@
 
   function placeBuild(ll, prov) {
     const kind = S.buildKind;
+    if (S.multiplayer) {
+      let payload;
+      if (kind === "dock") {
+        const snap = findNearestOwnedCoast(S.player, ll[0], ll[1], 3.5);
+        if (!snap) { toast("Docks can only be built on your shores/coasts", "warn"); return; }
+        payload = { kind, provinceId:snap.prov.pid, lon:snap.shore[0], lat:snap.shore[1], seaLon:snap.sea[0], seaLat:snap.sea[1], landLon:snap.land[0], landLat:snap.land[1], name:`${snap.prov.name} Dock` };
+      } else {
+        if (!prov) { toast("Choose land for this building", "warn"); return; }
+        payload = { kind, provinceId:prov.pid, lon:ll[0], lat:ll[1], name:kind === "city" ? defaultCityName(prov) : undefined };
+      }
+      mpRequest("command", { type: "build", payload })
+        .then(() => { mpLastVersion = -1; cancelBuild(); return pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
+      return;
+    }
     if (kind === 'dock') {
       if (!hasResearch('docks')) { toast('Research Docks first', 'warn'); cancelBuild(); return; }
       const snap = findNearestOwnedCoast(S.player, ll[0], ll[1], 3.5);
@@ -2169,6 +2272,10 @@
   }
 
   function spawnInfantry(lon, lat, amount, prov, cid = S.player) {
+    if (S.multiplayer && cid === S.player) {
+      mpRequest("command", { type: "recruit", payload: { count: amount } }).then(() => { mpLastVersion = -1; pollMultiplayer(); }).catch(e => toast(e.message, "warn"));
+      return { army: null, created: false };
+    }
     const p = prov || landAt(lon, lat);
     const mate = p && S.armies.find((x) => x.cid === cid && !x.moving && armyProv(x) === p);
     if (mate) { mate.inf += amount; return { army: mate, created: false }; }
@@ -2246,12 +2353,26 @@
     const save = () => {
       const v = $('#cityName').value.trim();
       if (!v) return;
+      if (S.multiplayer) {
+        mpRequest("command", { type: "rename_city", payload: { buildingId: c.id, name: v } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.cities.find(x => x.id === c.id); if (updated) openCity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       c.name = v;
       pushLog(`City renamed to ${v}`, 'turn');
       paint(); renderRail();
       toast('City renamed', 'ok');
     };
     $('#cityRecruit').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "recruit", payload: { count: CONFIG.recruit } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.cities.find(x => x.id === c.id); if (updated) openCity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (!buildingState(c).usable) { toast('Occupied in active war — city cannot be used', 'warn'); openCity(c, fresh); return; }
       if (S.res < CONFIG.recruitCost) { toast(`Recruiting Infantry needs ${CONFIG.recruitCost} resources`, 'warn'); return; }
       S.res -= CONFIG.recruitCost;
@@ -2310,6 +2431,13 @@
     if (!canUse) return;
 
     $('#factToggle').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "set_building_active", payload: { buildingId: f.id, active: !f.active } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.factories.find(x => x.id === f.id); if (updated) openFactory(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (!buildingState(f).usable) { openFactory(f, fresh); return; }
       f.active = !f.active;
       pushLog(`${f.name} ${f.active ? 'activated' : 'deactivated'}`, f.active ? 'gain' : 'turn');
@@ -2319,6 +2447,13 @@
 
     const up = $('#factUp');
     if (up) up.addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "upgrade_building", payload: { buildingId: f.id } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.factories.find(x => x.id === f.id); if (updated) openFactory(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (f.cid !== S.player || !buildingState(f).usable) return;
       if (S.res < cost) { toast(`Upgrading needs ${cost} resources`, 'warn'); return; }
       S.res -= cost;
@@ -2375,6 +2510,13 @@
     openModal(card);
     if (!canUse) return;
     $('#uniToggle').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "set_building_active", payload: { buildingId: u.id, active: !u.active } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.universities.find(x => x.id === u.id); if (updated) openUniversity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (!buildingState(u).usable) { openUniversity(u, fresh); return; }
       u.active = !u.active;
       paint(); renderHUD(); renderRail();
@@ -2382,6 +2524,13 @@
     });
     const up = $('#uniUp');
     if (up) up.addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "upgrade_building", payload: { buildingId: u.id } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.universities.find(x => x.id === u.id); if (updated) openUniversity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (u.cid !== S.player || !buildingState(u).usable) return;
       if (S.res < cost) { toast(`Upgrading needs ${cost} resources`, 'warn'); return; }
       S.res -= cost;
@@ -2474,6 +2623,13 @@
     $('#abSave').addEventListener('click', save);
     $('#abName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { save(); closeModal(); } });
     $('#abRecJet').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type:"recruit_plane", payload:{ baseId:ab.id, kind:"jet" } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.airbases.find(x=>x.id===ab.id); if(updated) openAirbase(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!buildingState(ab).usable) { openAirbase(ab, fresh); return; }
       if (S.res < CONFIG.jetCost) { toast(`Recruiting a Jet costs ${CONFIG.jetCost} resources`, 'warn'); return; }
       S.res -= CONFIG.jetCost;
@@ -2484,6 +2640,13 @@
       openAirbase(ab, fresh);
     });
     $('#abRecFighter').addEventListener('click', () => {
+      if (S.multiplayer && hasResearch('fighter')) {
+        mpRequest("command", { type:"recruit_plane", payload:{ baseId:ab.id, kind:"fighter" } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.airbases.find(x=>x.id===ab.id); if(updated) openAirbase(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!hasResearch('fighter')) {
         if (!unlockResearch('fighter')) openResearchTree();
         else openAirbase(ab, fresh);
@@ -2499,6 +2662,13 @@
       openAirbase(ab, fresh);
     });
     $('#abRecNuke').addEventListener('click', () => {
+      if (S.multiplayer && hasResearch('nuke')) {
+        mpRequest("command", { type:"store_nuke", payload:{ baseId:ab.id } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.airbases.find(x=>x.id===ab.id); if(updated) openAirbase(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!hasResearch('nuke')) {
         if (!unlockResearch('nuke')) openResearchTree();
         else openAirbase(ab, fresh);
@@ -2551,6 +2721,13 @@
       toast('Dock renamed', 'ok');
     };
     $('#dockNavy').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type:"recruit_ship", payload:{ dockId:d.id } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.docks.find(x=>x.id===d.id); if(updated) openDock(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!buildingState(d).usable) { toast('Occupied in active war — dock cannot be used', 'warn'); openDock(d, fresh); return; }
       if (S.res < CONFIG.navyCost) { toast(`Navy costs ${CONFIG.navyCost} resources`, 'warn'); return; }
       S.res -= CONFIG.navyCost;
@@ -2953,6 +3130,15 @@
   }
 
   function orderMove(a, lon, lat) {
+    if (S.multiplayer) {
+      const serverDest = landAt(lon, lat);
+      if (!serverDest) { toast("That is water — armies march on land", "warn"); return; }
+      if (!canCrossProvince(S.player, serverDest)) { toast("You need passage or a war declaration to enter that territory", "warn"); return; }
+      mpRequest("command", { type: "move_army", payload: { armyId: a.id, lon, lat } })
+        .then(() => { mpLastVersion = -1; pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
+      return;
+    }
     const dest = landAt(lon, lat);
     if (!dest) { toast('That is water — armies march on land', 'warn'); return; }
     if (!canCrossProvince(S.player, dest)) {
@@ -3162,6 +3348,12 @@
   }
 
   function orderPlaneFly(pl, lon, lat) {
+    if (S.multiplayer) {
+      mpRequest("command", { type:"move_plane", payload:{ unitId:pl.id, lon, lat } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return true;
+    }
     pl.targetId = null;
     pl.targetKind = null;
     const speed = pl.kind === 'fighter' ? CONFIG.fighterSpeed : CONFIG.jetSpeed;
@@ -3261,6 +3453,12 @@
       if (sh.cid === S.player) toast('No sea route to that spot', 'warn');
       return false;
     }
+    if (S.multiplayer) {
+      mpRequest("command", { type:"move_ship", payload:{ unitId:sh.id, lon, lat } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return true;
+    }
     sh.moving = true;
     sh.battling = false;
     sh.battleWith = null;
@@ -3278,6 +3476,12 @@
     }
     if (rel === 'neutral') {
       if (a.cid === S.player) askWarAndAttack(target.cid, () => orderAttackArmy(a, target));
+      return;
+    }
+    if (S.multiplayer && a.cid === S.player) {
+      mpRequest("command", { type:"move_army", payload:{ armyId:a.id, lon:target.lon, lat:target.lat } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
       return;
     }
     a.boardingShipId = null;
@@ -4135,6 +4339,12 @@
 
   /* ---------------- treaties & land grants ---------------- */
   function endWar(cid, keepClaims) {
+    if (S.multiplayer) {
+      mpRequest("command", { type:"end_war", payload:{ targetNation:cid, keepClaims:!!keepClaims } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return;
+    }
     const n = nation(cid);
     setRel(S.player, cid, 'neutral');
     if (keepClaims) {
@@ -4155,6 +4365,12 @@
   }
 
   function returnLand(cid) {
+    if (S.multiplayer) {
+      mpRequest("command", { type:"return_land", payload:{ targetNation:cid } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return;
+    }
     const n = nation(cid);
     let back = 0;
     for (const p of S.provs) {
@@ -4333,6 +4549,13 @@
   }
 
   function giveProvince(p, cid) {
+    if (S.multiplayer) {
+      if (!p) { toast("Pick a territory on land", "warn"); return; }
+      mpRequest("command", { type:"transfer_province", payload:{ provinceId:p.pid, targetNation:cid } })
+        .then(() => { mpLastVersion=-1; S.giveTo=null; document.body.classList.remove("giving"); return pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return;
+    }
     if (!p) { toast('Pick a territory on land', 'warn'); return; }
     if (p.owner !== S.player) { toast('You can only give land you hold', 'warn'); return; }
     if (ownedBy(S.player) <= 1) { toast('You cannot give away your last territory', 'warn'); cancelGive(); return; }
@@ -5709,6 +5932,7 @@
   }
 
   function selectNation(cid) {
+    const previousPick = S.pick;
     S.pick = cid;
     const n = S.nations.get(cid);
     const provs = S.provs.filter((p) => p.cid === cid);
@@ -5721,12 +5945,12 @@
       <div><dt>Neighbours</dt><dd>${(S.countryNb.get(cid) || new Set()).size}</dd></div>
       <div><dt>Government</dt><dd>${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label}</dd></div>`;
     $('#startGame').disabled = S.multiplayer ? true : false;
-    if (S.multiplayer && roomChannel) {
-      roomChannel.track({ id: S.myId, host: !!S.isHost, name: n.name, cid: cid });
-      roomChannel.send({
-        type: 'broadcast',
-        event: 'claim',
-        payload: { id: S.myId, nation: n.name, cid },
+    if (S.multiplayer && mpSessionToken) {
+      mpRequest("claim", { nationId: cid }).then(() => pollMultiplayer()).catch(e => {
+        S.pick = previousPick;
+        toast(e.message, "warn");
+        renderCountryList($('#countrySearch').value);
+        paint();
       });
     }
     renderCountryList($('#countrySearch').value);
@@ -5825,54 +6049,18 @@
 
   /* ---------------- multiplayer rooms ---------------- */
   async function joinRoom(code, isHost) {
-    if (roomChannel) {
-      await supabase.removeChannel(roomChannel);
-    }
     S.isHost = isHost;
-    roomChannel = supabase.channel(`room:${code}`, {
-      config: { presence: { key: S.myId } },
-    });
-
-    roomChannel
-      .on('presence', { event: 'sync' }, () => {
-        const state = roomChannel.presenceState();
-        const players = Object.values(state).flat();
-        updateLobby(players);
-      })
-      .on('broadcast', { event: 'claim' }, ({ payload }) => {
-        if (payload.id !== S.myId) {
-          pushLog(`${payload.nation} claimed by another player`, 'turn');
-        }
-        // Refresh presence will update lobby
-      })
-      .on('broadcast', { event: 'start' }, ({ payload }) => {
-        if (payload && payload.assignments) {
-          startMultiplayerGame(payload.assignments);
-        }
-      })
-      .on('broadcast', { event: 'playerState' }, ({ payload }) => {
-        if (S.isHost && payload && payload.id !== S.myId) {
-          applyRemotePlayerState(payload);
-        }
-      })
-      .on('broadcast', { event: 'state' }, ({ payload }) => {
-        if (!S.isHost && payload) applyRemoteState(payload);
-      })
-      .on('broadcast', { event: 'command' }, ({ payload }) => {
-        if (S.isHost && payload.id !== S.myId) applyRemoteCommand(payload);
-      })
-      .subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          await roomChannel.track({ id: S.myId, host: isHost, name: 'Choosing…' });
-          document.body.classList.remove('menu-open');
-          $('#multiMenu').hidden = true;
-          $('#setup').hidden = false;
-          document.body.classList.add('setup-open');
-          $('#lobbyInfo').hidden = false;
-          $('#startGame').hidden = true; // hide normal start in multi
-          setHint(isHost ? `Room ${code} created — share the code. Pick a nation, then START.` : `Joined room ${code}. Pick a nation and wait for host to start.`, true);
-        }
-      });
+    document.body.classList.remove('menu-open');
+    $('#multiMenu').hidden = true;
+    $('#setup').hidden = false;
+    document.body.classList.add('setup-open');
+    $('#lobbyInfo').hidden = false;
+    $('#startGame').hidden = true;
+    $('#hostStartBtn').hidden = !isHost;
+    setHint(isHost ? `Room ${code} created — share the code and choose a nation.` : `Joined room ${code}. Choose a nation.`, true);
+    if (mpPollTimer) clearInterval(mpPollTimer);
+    await pollMultiplayer();
+    mpPollTimer = setInterval(pollMultiplayer, 900);
   }
 
   function updateLobby(players) {
@@ -6305,22 +6493,25 @@
     });
     $('#btnCreateRoom').addEventListener('click', async () => {
       if (!supabase) { alert('Supabase client not loaded'); return; }
-      const code = Math.random().toString(36).slice(2, 8).toUpperCase();
-      S.roomCode = code;
-      S.multiplayer = true;
-      $('#roomCode').textContent = code;
-      $('#roomInfo').hidden = false;
-      await joinRoom(code, true);
+      try {
+        const created = await mpRequest("create", { name: "Player" });
+        mpSessionToken = created.token; mpRoomId = created.roomId;
+        S.roomCode = created.code; S.multiplayer = true;
+        $('#roomCode').textContent = created.code; $('#roomInfo').hidden = false;
+        await joinRoom(created.code, true);
+      } catch (e) { alert(e.message); }
     });
     $('#btnJoinRoom').addEventListener('click', async () => {
       if (!supabase) { alert('Supabase client not loaded'); return; }
       const code = prompt('Enter room code:');
       if (!code) return;
-      S.roomCode = code.toUpperCase();
-      S.multiplayer = true;
-      $('#roomCode').textContent = S.roomCode;
-      $('#roomInfo').hidden = false;
-      await joinRoom(S.roomCode, false);
+      try {
+        const joined = await mpRequest("join", { code: code.toUpperCase(), name: "Player" });
+        mpSessionToken = joined.token; mpRoomId = joined.roomId;
+        S.roomCode = joined.code; S.multiplayer = true;
+        $('#roomCode').textContent = joined.code; $('#roomInfo').hidden = false;
+        await joinRoom(joined.code, false);
+      } catch (e) { alert(e.message); }
     });
 
     $('#countrySearch').addEventListener('input', (e) => renderCountryList(e.target.value));
@@ -6329,23 +6520,7 @@
       selectNation(pool[Math.floor(Math.random() * pool.length)].id);
     });
     $('#startGame').addEventListener('click', startGame);
-    $('#hostStartBtn')?.addEventListener('click', () => {
-      if (!S.isHost || !roomChannel) return;
-      const state = roomChannel.presenceState();
-      const players = Object.values(state).flat();
-      const assignments = {};
-      for (const p of players) {
-        if (p.cid) assignments[p.id] = p.cid;
-      }
-      if (Object.keys(assignments).length < 1) return;
-      roomChannel.send({
-        type: 'broadcast',
-        event: 'start',
-        payload: { assignments },
-      });
-      // Host also starts locally
-      startMultiplayerGame(assignments);
-    });
+    $('#hostStartBtn')?.addEventListener('click', startServerGame);
     $('#buildBtn').addEventListener('click', openBuild);
     $('#researchBtn')?.addEventListener('click', openResearchTree);
     $('#nukeBtn')?.addEventListener('click', toggleNukeMode);
@@ -6378,7 +6553,7 @@
 
     // everything happens live: factories, political power, research, battles, AI, political choices, rebellions
     setInterval(() => {
-      if (S.phase !== 'play') return;
+      if (S.phase !== 'play' || S.multiplayer) return;
       const nowSec = (Date.now() - S.startedAt) / 1000;
       const pMult = prodMult();
       let gained = 0;
@@ -6443,10 +6618,7 @@
     // Network snapshots run independently of the one-second economy/AI tick.
     // 500ms keeps remote world changes responsive without flooding Realtime.
     setInterval(() => {
-      if (S.multiplayer && S.phase === 'play') {
-        if (S.isHost) broadcastState();
-        else publishPlayerState();
-      }
+      // Multiplayer state is read from the Supabase-authoritative world poll above.
     }, 500);
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
