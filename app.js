@@ -104,6 +104,9 @@
 
   const S = {
     phase: 'setup',
+    multiplayer: false,
+    roomCode: null,
+    myId: Math.random().toString(36).slice(2, 10),
     nations: new Map(),
     provs: [],
     byId: new Map(),
@@ -181,6 +184,15 @@
   const allyMaskCut = $('#allyMaskCut');
 
   const flagUrl = (cca2, w = 40) => (cca2 ? `https://flagcdn.com/w${w}/${cca2.toLowerCase()}.png` : '');
+
+  // Supabase client for multiplayer rooms
+  const SUPABASE_URL = 'https://izxffgsbaskjtzketqte.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_9Ireow3gCclg7w1ObLwvLQ_nkAdKrId';
+  let supabase = null;
+  let roomChannel = null;
+  if (window.supabase) {
+    supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  }
 
   /* ---------------- ideologies & per-country flags/names ---------------- */
   const IDEOLOGIES = {
@@ -5686,6 +5698,14 @@
     if (!S.pick) return;
     S.player = S.pick;
     S.phase = 'play';
+    if (S.multiplayer && roomChannel) {
+      const n = nation(S.player);
+      roomChannel.send({
+        type: 'broadcast',
+        event: 'claim',
+        payload: { id: S.myId, nation: n ? n.name : S.player, cid: S.player },
+      });
+    }
     S.res = CONFIG.startRes;
     S.rp = 0;
     S.pp = CONFIG.startPP;
@@ -5764,6 +5784,39 @@
     setHint('Build a factory for resources, then a city to raise troops', false);
   }
 
+  /* ---------------- multiplayer rooms ---------------- */
+  async function joinRoom(code, isHost) {
+    if (roomChannel) {
+      await supabase.removeChannel(roomChannel);
+    }
+    roomChannel = supabase.channel(`room:${code}`, {
+      config: { presence: { key: S.myId } },
+    });
+
+    roomChannel
+      .on('presence', { event: 'sync' }, () => {
+        const state = roomChannel.presenceState();
+        const players = Object.values(state).flat();
+        console.log('Players in room:', players);
+        // Update UI if needed
+      })
+      .on('broadcast', { event: 'claim' }, ({ payload }) => {
+        if (payload.id !== S.myId) {
+          pushLog(`${payload.name || 'A player'} claimed ${payload.nation}`, 'turn');
+        }
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await roomChannel.track({ id: S.myId, host: isHost, name: 'Player' });
+          // Proceed to nation select
+          $('#multiMenu').hidden = true;
+          $('#setup').hidden = false;
+          document.body.classList.add('setup-open');
+          setHint(isHost ? `Room ${code} created — share the code. Pick a nation.` : `Joined room ${code}. Pick a nation.`, true);
+        }
+      });
+  }
+
   /* ---------------- boot ---------------- */
   function boot() {
     initData();
@@ -5791,22 +5844,24 @@
       $('#multiMenu').hidden = true;
       $('#mainMenu').hidden = false;
     });
-    $('#btnCreateRoom').addEventListener('click', () => {
+    $('#btnCreateRoom').addEventListener('click', async () => {
+      if (!supabase) { alert('Supabase client not loaded'); return; }
       const code = Math.random().toString(36).slice(2, 8).toUpperCase();
+      S.roomCode = code;
+      S.multiplayer = true;
       $('#roomCode').textContent = code;
       $('#roomInfo').hidden = false;
-      // TODO: connect to Supabase or PeerJS for real sync
-      alert('Room created: ' + code + '\nShare this code. Full multiplayer sync requires a Supabase project (free tier works). Provide URL + anon key to enable real-time play with others.');
+      await joinRoom(code, true);
     });
-    $('#btnJoinRoom').addEventListener('click', () => {
+    $('#btnJoinRoom').addEventListener('click', async () => {
+      if (!supabase) { alert('Supabase client not loaded'); return; }
       const code = prompt('Enter room code:');
-      if (code) {
-        alert('Joined room ' + code + '.\nNote: real-time multiplayer needs a backend. Singleplayer mode is fully functional. Workaround implemented as room codes for future connection.');
-        // Proceed to nation select as a temporary singleplayer-with-note
-        $('#multiMenu').hidden = true;
-        $('#setup').hidden = false;
-        document.body.classList.add('setup-open');
-      }
+      if (!code) return;
+      S.roomCode = code.toUpperCase();
+      S.multiplayer = true;
+      $('#roomCode').textContent = S.roomCode;
+      $('#roomInfo').hidden = false;
+      await joinRoom(S.roomCode, false);
     });
 
     $('#countrySearch').addEventListener('input', (e) => renderCountryList(e.target.value));
