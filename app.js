@@ -6085,8 +6085,13 @@
     for (const data of payload.provinces || []) {
       const p = S.byId.get(data.pid);
       if (!p) continue;
-      // Only accept ownership records involving this player's nation or its original provinces.
-      if (p.owner !== cid && data.owner !== cid && p.cid !== cid) continue;
+      // A player may only update a province that the host still considers
+      // theirs. Captures of enemy land are resolved by the host's own army
+      // simulation; accepting "data.owner === cid" here lets two players
+      // repeatedly overwrite each other's simultaneous captures.
+      // This also lets a player report a rebellion/land transfer away from
+      // their currently-held province, while stale packets cannot reclaim land.
+      if (p.owner !== cid) continue;
       p.owner = data.owner;
       p.annexed = !!data.annexed;
       p.takenFrom = data.takenFrom || null;
