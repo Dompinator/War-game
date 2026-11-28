@@ -6183,6 +6183,20 @@
       id: n.id, name: n.name, baseName: n.baseName, cca2: n.cca2,
       color: n.color, ideo: n.ideo, ideoStart: n.ideoStart,
     });
+    // Publish the host's own nation through the same shared player-state
+    // structure used for remote players, so every client receives every
+    // human player's economy, research, productivity and passage permissions.
+    const sharedPlayers = { ...(S.remotePlayers || {}) };
+    if (S.player) {
+      sharedPlayers[S.player] = {
+        res: S.res, rp: S.rp, pp: S.pp, productivity: S.productivity,
+        research6: S.research6, research: { ...S.research },
+        ppAcc: S.ppAcc, rpAcc: S.rpAcc,
+        politicalChoices: S.politicalChoices,
+        choicesRefreshAt: S.choicesRefreshAt,
+        passage: [...S.passage], aiPassage: [...S.aiPassage],
+      };
+    }
     roomChannel.send({
       type: 'broadcast',
       event: 'state',
@@ -6198,7 +6212,7 @@
           nukes: serializeSyncEntities(S.nukes), missiles: serializeSyncEntities(S.missiles),
           blasts: serializeSyncEntities(S.blasts),
           pairRel: [...S.pairRel], ai: [...S.ai], passage: [...S.passage],
-          aiPassage: [...S.aiPassage], remotePlayers: S.remotePlayers || {}, seq: S.seq,
+          aiPassage: [...S.aiPassage], remotePlayers: sharedPlayers, seq: S.seq,
           syncSeq: ++S.worldSyncSeq,
         },
       },
