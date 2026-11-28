@@ -1106,3 +1106,47 @@ body.giving #provinces path.prov { cursor: crosshair; }
 }
 .fx-gain.fx-war { fill: #f08e7e; }
 
+/* wartime occupied building lockout */
+.city-mark.contested,
+.factory-mark.contested,
+.dock-mark.contested {
+  opacity: 0.56;
+}
+.city-mark.contested .halo {
+  fill: rgba(193, 102, 90, 0.16);
+  stroke: rgba(217, 148, 138, 0.85);
+  stroke-dasharray: 2.2 1.8;
+}
+.city-mark.contested .dot { fill: #d9948a; }
+.factory-mark.contested .plate,
+.dock-mark.contested .plate {
+  fill: #1b1111;
+  stroke: #c1665a;
+  stroke-dasharray: 2.2 1.8;
+}
+.factory-mark.contested .cog,
+.dock-mark.contested .anchor {
+  opacity: 0.65;
+}
+.fact-state.contested {
+  border-color: rgba(193, 102, 90, 0.5);
+  background: rgba(193, 102, 90, 0.1);
+  margin-top: var(--space-3);
+}
+.fact-state.contested .dot {
+  background: var(--danger);
+}
+
+/* bright country & ally outer outlines */
+.own-outline {
+  stroke: #ffe588;
+  stroke-width: 3.6;
+  pointer-events: none;
+  filter: drop-shadow(0 0 2.5px rgba(255, 226, 130, 0.85));
+}
+.ally-outline {
+  stroke: #6ef0bd;
+  stroke-width: 3.1;
+  pointer-events: none;
+  filter: drop-shadow(0 0 2px rgba(110, 240, 189, 0.65));
+}

@@ -104,6 +104,10 @@
   const provSel = $('#provSel');
   const bordersPath = $('#borders');
   const coastlinePath = $('#coastline');
+  const ownOutlinePath = $('#ownOutline');
+  const ownMaskCut = $('#ownMaskCut');
+  const allyOutlinePath = $('#allyOutline');
+  const allyMaskCut = $('#allyMaskCut');
 
   const flagUrl = (cca2, w = 40) => (cca2 ? `https://flagcdn.com/w${w}/${cca2.toLowerCase()}.png` : '');
 
@@ -455,12 +459,36 @@
   const odds = (base, aff) => clamp(base + aff, 0.05, 0.95);
   const pct = (v) => `${Math.round(v * 100)}%`;
   const nation = (cid) => S.nations.get(cid);
+  const buildingProv = (b) => {
+    if (!b) return null;
+    if (b.provId) {
+      const p = S.byId.get(b.provId);
+      if (p) return p;
+    }
+    const lon = b.landLon != null ? b.landLon : b.lon;
+    const lat = b.landLat != null ? b.landLat : b.lat;
+    const p = landAt(lon, lat);
+    if (p && !b.provId) b.provId = p.pid;
+    return p;
+  };
+  const buildingState = (b) => {
+    const p = buildingProv(b);
+    if (!p) return { usable: true, contested: false, owner: b.cid, holder: b.cid, prov: null };
+    if (p.owner === b.cid) return { usable: true, contested: false, owner: b.cid, holder: b.cid, prov: p };
+    return { usable: false, contested: true, owner: b.cid, holder: p.owner, prov: p };
+  };
+  const syncBuildingsInProvince = (p, force = false) => {
+    if (!p || (!force && !p.annexed)) return;
+    for (const b of S.cities) if (buildingProv(b) === p) b.cid = p.owner;
+    for (const b of S.factories) if (buildingProv(b) === p) b.cid = p.owner;
+    for (const b of S.docks) if (buildingProv(b) === p) b.cid = p.owner;
+  };
   const myCities = () => S.cities.filter((c) => c.cid === S.player);
   const myFacts = () => S.factories.filter((f) => f.cid === S.player);
   const myDocks = () => S.docks.filter((d) => d.cid === S.player);
   const myShips = () => S.ships.filter((s) => s.cid === S.player);
   const rateOf = (f) => CONFIG.rate[clamp(f.level, 1, 6) - 1];
-  const totalRate = () => myFacts().filter((f) => f.active).reduce((s, f) => s + rateOf(f), 0);
+  const totalRate = () => myFacts().filter((f) => f.active && buildingState(f).usable).reduce((s, f) => s + rateOf(f), 0);
 
   const relKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   function getRel(a, b) {
@@ -484,6 +512,15 @@
       } else if (val === 'neutral') {
         clearAlertsFor(other, ['peace', 'war_decl']);
       }
+      rebuildOutlines();
+    } else if (val === 'neutral') {
+      const before = S.alerts.length;
+      S.alerts = S.alerts.filter((al) => {
+        if (al.cid === a && al.reqType === `ally_war:${b}`) return false;
+        if (al.cid === b && al.reqType === `ally_war:${a}`) return false;
+        return true;
+      });
+      if (S.alerts.length !== before) renderAlerts();
     }
   }
   const atWar = (a, b) => a !== b && getRel(a, b) === 'war';
@@ -809,6 +846,26 @@
     }
   }
 
+  function rebuildOutlines() {
+    if (!ownOutlinePath || !ownMaskCut || !allyOutlinePath || !allyMaskCut) return;
+    const focusCid = S.phase === 'play' ? S.player : S.pick;
+    const ownParts = [];
+    const allyParts = [];
+    if (focusCid) {
+      for (const p of S.provs) {
+        if (!p.d) continue;
+        if (p.owner === focusCid) ownParts.push(p.d);
+        else if (S.phase === 'play' && getRel(focusCid, p.owner) === 'ally') allyParts.push(p.d);
+      }
+    }
+    const ownD = ownParts.join('');
+    const allyD = allyParts.join('');
+    ownMaskCut.setAttribute('d', ownD);
+    ownOutlinePath.setAttribute('d', ownD);
+    allyMaskCut.setAttribute('d', allyD);
+    allyOutlinePath.setAttribute('d', allyD);
+  }
+
   function rebuildBorders() {
     if (!bordersPath) return;
     const parts = [];
@@ -817,6 +874,7 @@
       if (e.a.owner !== e.b.owner) parts.push(e.d);
     }
     bordersPath.setAttribute('d', parts.join(''));
+    rebuildOutlines();
   }
 
   function recomputeNeighbours() {
@@ -977,7 +1035,7 @@
     for (const c of candidates) {
       if (checked.some((x) => dist(x.shore[0], x.shore[1], c.shore[0], c.shore[1]) < 0.35)) continue;
       checked.push(c);
-      const landPath = findPath([army.lon, army.lat], c.land);
+      const landPath = findPath([army.lon, army.lat], c.land, army.cid);
       if (!landPath || landPath.length < 2) {
         if (checked.length >= 24) break;
         continue;
@@ -1042,7 +1100,7 @@
   function isAssetVisible(asset) {
     if (!asset) return false;
     if (isVisibleNation(asset.cid)) return true;
-    const p = asset.provId ? S.byId.get(asset.provId) : landAt(asset.lon, asset.lat);
+    const p = buildingProv(asset);
     return !!(p && isVisibleNation(p.owner));
   }
 
@@ -1051,8 +1109,9 @@
     if (S.phase !== 'play') return;
     for (const c of S.cities) {
       if (!isAssetVisible(c)) continue;
+      const st = buildingState(c);
       const [x, y] = llXY(c.lon, c.lat);
-      const g = markerAt(x, y, 'city-mark', { id: c.id });
+      const g = markerAt(x, y, `city-mark${st.contested ? ' contested' : ''}`, { id: c.id });
       g.append(sEl('circle', { class: 'halo', r: '9.5' }));
       g.append(sEl('circle', { class: 'dot', r: '4.4' }));
       g.append(sEl('path', { class: 'cap', d: 'M-7 -11 h6.4 l-2 3.2 2 3.2 h-6.4 z' }));
@@ -1066,8 +1125,9 @@
     if (S.phase !== 'play') return;
     for (const f of S.factories) {
       if (!isAssetVisible(f)) continue;
+      const st = buildingState(f);
       const [x, y] = llXY(f.lon, f.lat);
-      const g = markerAt(x, y, `factory-mark${f.active ? ' live' : ''}${f.cid === S.player ? ' own' : ''}`, { id: f.id });
+      const g = markerAt(x, y, `factory-mark${f.active && st.usable ? ' live' : ''}${f.cid === S.player ? ' own' : ''}${st.contested ? ' contested' : ''}`, { id: f.id });
       g.append(sEl('rect', { class: 'plate', x: '-7.6', y: '-7.6', width: '15.2', height: '15.2', rx: '3.2' }));
       g.append(sEl('path', { class: 'cog', d: 'M-3.6 3.4 v-4.2 l2.2-3 2.2 3 v4.2 z M-4.6 3.4 h9.2 v1.2 h-9.2 z M-0.9 -1.2 h1.8 v2 h-1.8 z' }));
       const lvl = sEl('text', { class: 'lvl', x: '0', y: '-11.6' });
@@ -1083,8 +1143,9 @@
     if (S.phase !== 'play') return;
     for (const d of S.docks) {
       if (!isAssetVisible(d)) continue;
+      const st = buildingState(d);
       const [x, y] = llXY(d.lon, d.lat);
-      const g = markerAt(x, y, `dock-mark${d.cid === S.player ? ' own' : ''}`, { id: d.id });
+      const g = markerAt(x, y, `dock-mark${d.cid === S.player ? ' own' : ''}${st.contested ? ' contested' : ''}`, { id: d.id });
       g.append(sEl('rect', { class: 'plate', x: '-7.6', y: '-7.6', width: '15.2', height: '15.2', rx: '3.5' }));
       g.append(sEl('path', {
         class: 'anchor',
@@ -1648,28 +1709,32 @@
   /* ---------------- city, factory & dock modals ---------------- */
   function openCity(c, fresh) {
     const card = el('div', 'modal-inner city-card');
-    const prov = landAt(c.lon, c.lat);
-    const isMine = c.cid === S.player;
+    const st = buildingState(c);
+    const prov = st.prov || landAt(c.lon, c.lat);
+    const canUse = st.usable && c.cid === S.player;
     const nearby = S.armies.find((a) => a.cid === c.cid && !a.moving && armyProv(a) === prov);
+    const holderName = (nation(st.holder) || {}).name || 'Occupier';
+    const ownerName = (nation(c.cid) || {}).name || 'Owner';
     card.innerHTML = `
       <header class="modal-head">
         <div><p class="eyebrow">City</p><h3>${esc(c.name)}</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <p class="modal-sub">${esc(nation(c.cid).name)}</p>
-      ${isMine ? `<label class="field"><span>Name</span><input id="cityName" value="${esc(c.name)}" maxlength="28" /></label>` : ''}
+      <p class="modal-sub">${esc(ownerName)}</p>
+      ${st.contested ? `<div class="fact-state contested"><span class="dot"></span><div><strong>Occupied in active war (${esc(holderName)})</strong><span>Neither side can use this city until ${esc(ownerName)} retakes it or the war ends.</span></div></div>` : ''}
+      ${canUse ? `<label class="field"><span>Name</span><input id="cityName" value="${esc(c.name)}" maxlength="28" /></label>` : ''}
       <dl class="fact-stats">
         <div><dt>Nearby army</dt><dd>${nearby ? `${fmt(nearby.inf)} infantry · L${nearby.lvl}` : 'none'}</dd></div>
         <div><dt>Province</dt><dd>${esc(prov ? prov.name : '—')}</dd></div>
       </dl>
       <div class="modal-actions">
-        ${isMine ? `<button class="btn btn-primary" id="cityRecruit">Recruit ${CONFIG.recruit} Infantry · ${CONFIG.recruitCost} res</button>
+        ${canUse ? `<button class="btn btn-primary" id="cityRecruit">Recruit ${CONFIG.recruit} Infantry · ${CONFIG.recruitCost} res</button>
         <button class="btn btn-ghost" id="citySave">Save name</button>` : ''}
         <button class="btn btn-ghost" data-close>${fresh ? 'Close' : 'Done'}</button>
       </div>
       <p class="modal-foot">Each Infantry costs ${CONFIG.recruitCost} resources and joins the army standing at this city, or forms a new one here.</p>`;
     openModal(card);
-    if (!isMine) return;
+    if (!canUse) return;
     const save = () => {
       const v = $('#cityName').value.trim();
       if (!v) return;
@@ -1679,6 +1744,7 @@
       toast('City renamed', 'ok');
     };
     $('#cityRecruit').addEventListener('click', () => {
+      if (!buildingState(c).usable) { toast('Occupied in active war — city cannot be used', 'warn'); openCity(c, fresh); return; }
       if (S.res < CONFIG.recruitCost) { toast(`Recruiting Infantry needs ${CONFIG.recruitCost} resources`, 'warn'); return; }
       S.res -= CONFIG.recruitCost;
       const { army, created } = spawnInfantry(c.lon, c.lat, CONFIG.recruit, prov, S.player);
@@ -1699,28 +1765,32 @@
     const next = f.level + 1;
     const cost = CONFIG.upCost[next];
     const locked6 = next === 6 && !S.research6;
-    const isMine = f.cid === S.player;
+    const st = buildingState(f);
+    const canUse = st.usable && f.cid === S.player;
+    const holderName = (nation(st.holder) || {}).name || 'Occupier';
+    const ownerName = (nation(f.cid) || {}).name || 'Owner';
+    const running = f.active && st.usable;
     const card = el('div', 'modal-inner fact-card');
     card.innerHTML = `
       <header class="modal-head">
         <div><p class="eyebrow">Factory · level ${f.level}</p><h3>${esc(f.name)}</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <p class="modal-sub">${esc(nation(f.cid).name)}</p>
-      <div class="fact-state ${f.active ? 'on' : 'off'}">
+      <p class="modal-sub">${esc(ownerName)}</p>
+      <div class="fact-state ${st.contested ? 'contested' : running ? 'on' : 'off'}">
         <span class="dot"></span>
         <div>
-          <strong>${f.active ? 'Active' : 'Inactive'}</strong>
-          <span>${f.active ? `Producing ${factRateLine(f)}` : 'Not producing anything'}</span>
+          <strong>${st.contested ? `Occupied in active war (${esc(holderName)})` : running ? 'Active' : 'Inactive'}</strong>
+          <span>${st.contested ? `Production suspended — unusable by either side until ${esc(ownerName)} retakes it or the war ends` : running ? `Producing ${factRateLine(f)}` : 'Not producing anything'}</span>
         </div>
       </div>
       <dl class="fact-stats">
         <div><dt>Level</dt><dd>${f.level} / 6</dd></div>
-        <div><dt>Output</dt><dd>${rateOf(f)} per 10s</dd></div>
+        <div><dt>Output</dt><dd>${st.usable ? `${rateOf(f)} per 10s` : '0 (locked)'}</dd></div>
         <div><dt>Next level</dt><dd>${f.level >= 6 ? 'maxed' : `${CONFIG.rate[next - 1]} per 10s`}</dd></div>
       </dl>
       <div class="modal-actions">
-        ${isMine ? `<button class="btn ${f.active ? 'btn-warn' : 'btn-primary'}" id="factToggle">${f.active ? 'Deactivate' : 'Activate'}</button>
+        ${canUse ? `<button class="btn ${f.active ? 'btn-warn' : 'btn-primary'}" id="factToggle">${f.active ? 'Deactivate' : 'Activate'}</button>
         ${f.level >= 6 ? '<button class="btn btn-ghost" disabled>Max level</button>'
     : locked6 && !S.research6
       ? `<button class="btn btn-primary" id="factRes">Research level 6 · ${CONFIG.lvl6RP} RP</button>`
@@ -1729,9 +1799,10 @@
       </div>
       <p class="modal-foot">${locked6 && !S.research6 ? 'Level 6 needs the factory research first.' : f.level >= 6 ? 'Factory is at maximum output.' : `Upgrading to level ${next} gives ${CONFIG.rate[next - 1]} resources every 10 seconds.`}</p>`;
     openModal(card);
-    if (!isMine) return;
+    if (!canUse) return;
 
     $('#factToggle').addEventListener('click', () => {
+      if (!buildingState(f).usable) { openFactory(f, fresh); return; }
       f.active = !f.active;
       pushLog(`${f.name} ${f.active ? 'activated' : 'deactivated'}`, f.active ? 'gain' : 'turn');
       paint(); renderHUD(); renderRail();
@@ -1740,7 +1811,7 @@
 
     const up = $('#factUp');
     if (up) up.addEventListener('click', () => {
-      if (f.cid !== S.player) return;
+      if (f.cid !== S.player || !buildingState(f).usable) return;
       if (S.res < cost) { toast(`Upgrading needs ${cost} resources`, 'warn'); return; }
       S.res -= cost;
       f.level = next;
@@ -1761,8 +1832,11 @@
   }
 
   function openDock(d, fresh) {
-    const prov = S.byId.get(d.provId) || landAt(d.landLon, d.landLat);
-    const isMine = d.cid === S.player;
+    const st = buildingState(d);
+    const prov = st.prov || landAt(d.landLon, d.landLat);
+    const canUse = st.usable && d.cid === S.player;
+    const holderName = (nation(st.holder) || {}).name || 'Occupier';
+    const ownerName = (nation(d.cid) || {}).name || 'Owner';
     const nearbyShips = S.ships.filter((s) => s.cid === d.cid && dist(s.lon, s.lat, d.seaLon, d.seaLat) < 1.2);
     const card = el('div', 'modal-inner dock-card');
     card.innerHTML = `
@@ -1770,20 +1844,21 @@
         <div><p class="eyebrow">Dock</p><h3>${esc(d.name)}</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <p class="modal-sub">${esc(nation(d.cid).name)}</p>
-      ${isMine ? `<label class="field"><span>Name</span><input id="dockName" value="${esc(d.name)}" maxlength="28" /></label>` : ''}
+      <p class="modal-sub">${esc(ownerName)}</p>
+      ${st.contested ? `<div class="fact-state contested"><span class="dot"></span><div><strong>Occupied in active war (${esc(holderName)})</strong><span>Neither side can use this dock until ${esc(ownerName)} retakes it or the war ends.</span></div></div>` : ''}
+      ${canUse ? `<label class="field"><span>Name</span><input id="dockName" value="${esc(d.name)}" maxlength="28" /></label>` : ''}
       <dl class="fact-stats">
         <div><dt>Ships moored</dt><dd>${nearbyShips.length}</dd></div>
         <div><dt>Province</dt><dd>${esc(prov ? prov.name : '—')}</dd></div>
       </dl>
       <div class="modal-actions">
-        ${isMine ? `<button class="btn btn-primary" id="dockNavy">Recruit Navy · ${CONFIG.navyCost} res</button>
+        ${canUse ? `<button class="btn btn-primary" id="dockNavy">Recruit Navy · ${CONFIG.navyCost} res</button>
         <button class="btn btn-ghost" id="dockSave">Save name</button>` : ''}
         <button class="btn btn-ghost" data-close>${fresh ? 'Close' : 'Done'}</button>
       </div>
       <p class="modal-foot">Navy spawns 1 ship offshore. Ships carry an army aboard — empty ships cannot deal damage in battle.</p>`;
     openModal(card);
-    if (!isMine) return;
+    if (!canUse) return;
     const save = () => {
       const v = $('#dockName').value.trim();
       if (!v) return;
@@ -1792,6 +1867,7 @@
       toast('Dock renamed', 'ok');
     };
     $('#dockNavy').addEventListener('click', () => {
+      if (!buildingState(d).usable) { toast('Occupied in active war — dock cannot be used', 'warn'); openDock(d, fresh); return; }
       if (S.res < CONFIG.navyCost) { toast(`Navy costs ${CONFIG.navyCost} resources`, 'warn'); return; }
       S.res -= CONFIG.navyCost;
       const ship = spawnShip(d);
@@ -1810,15 +1886,40 @@
   const cellY = (lat) => Math.floor((90 - lat) / GRID);
   const cellLon = (x) => -180 + (x + 0.5) * GRID;
   const cellLat = (y) => 90 - (y + 0.5) * GRID;
-  const landCache = new Map();
-  function cellLand(x, y) {
+  const cellProvCache = new Map();
+  function cellProv(x, y) {
     const k = `${x}:${y}`;
-    let v = landCache.get(k);
+    let v = cellProvCache.get(k);
     if (v === undefined) {
-      v = !!landAt(cellLon(x), cellLat(y));
-      landCache.set(k, v);
+      v = landAt(cellLon(x), cellLat(y)) || null;
+      cellProvCache.set(k, v);
     }
     return v;
+  }
+  function cellLand(x, y) {
+    return !!cellProv(x, y);
+  }
+  function canCrossProvince(cid, p) {
+    if (!p) return false;
+    if (!cid || p.owner === cid) return true;
+    const rel = getRel(cid, p.owner);
+    if (rel === 'war' || rel === 'ally') return true;
+    if (cid === S.player) return S.passage.has(p.owner);
+    if (p.owner === S.player) return S.aiPassage.has(cid);
+    return false;
+  }
+  function firstBlockedNationOnPath(path, cid) {
+    if (!path || !cid) return null;
+    for (let i = 0; i < path.length - 1; i++) {
+      const a = path[i], b = path[i + 1];
+      const steps = Math.max(1, Math.ceil(dist(a[0], a[1], b[0], b[1]) / 0.15));
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const p = landAt(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        if (p && !canCrossProvince(cid, p)) return p.owner;
+      }
+    }
+    return null;
   }
 
   class MinHeap {
@@ -1856,18 +1957,26 @@
     }
   }
 
-  function lineOfSight(a, b, isWater = false) {
-    const steps = Math.ceil(dist(a[0], a[1], b[0], b[1]) / 0.25) || 1;
+  function lineOfSight(a, b, isWater = false, cid = null) {
+    const stepSize = (!isWater && cid) ? 0.16 : 0.25;
+    const steps = Math.ceil(dist(a[0], a[1], b[0], b[1]) / stepSize) || 1;
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      const hit = !!landAt(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
-      if (isWater ? hit : !hit) return false;
+      const p = landAt(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+      if (isWater) {
+        if (p) return false;
+      } else {
+        if (!p) return false;
+        if (cid && !canCrossProvince(cid, p)) return false;
+      }
     }
     return true;
   }
 
-  function gridAStar(from, to, isWater) {
-    if (lineOfSight(from, to, isWater)) return [from, to];
+  function gridAStar(from, to, isWater, cid = null) {
+    if (lineOfSight(from, to, isWater, cid)) return [from, to];
+    const destProv = isWater ? null : landAt(to[0], to[1]);
+    if (!isWater && cid && destProv && !canCrossProvince(cid, destProv)) return null;
     const sx = clamp(cellX(from[0]), 0, 719), sy = clamp(cellY(from[1]), 0, 359);
     const gx = clamp(cellX(to[0]), 0, 719), gy = clamp(cellY(to[1]), 0, 359);
     const start = `${sx}:${sy}`;
@@ -1879,7 +1988,11 @@
     const closed = new Set();
     const h = (x, y) => Math.max(Math.abs(x - gx), Math.abs(y - gy)) * 1.414;
     let guard = 0;
-    const passable = (x, y) => (isWater ? !cellLand(x, y) : cellLand(x, y));
+    const passable = (x, y) => {
+      const p = cellProv(x, y);
+      if (isWater) return !p;
+      return !!p && (!cid || canCrossProvince(cid, p));
+    };
 
     while (open.length && guard++ < 60000) {
       const cur = open.pop();
@@ -1895,7 +2008,9 @@
         }
         path.reverse();
         path[path.length - 1] = to;
-        return smooth([from, ...path], isWater);
+        const smoothed = smooth([from, ...path], isWater, cid);
+        if (!isWater && cid && firstBlockedNationOnPath(smoothed, cid)) return null;
+        return smoothed;
       }
       if (closed.has(cur.k)) continue;
       closed.add(cur.k);
@@ -1919,16 +2034,16 @@
     return null;
   }
 
-  const findPath = (from, to) => gridAStar(from, to, false);
-  const findSeaPath = (from, to) => gridAStar(from, to, true);
+  const findPath = (from, to, cid = null) => gridAStar(from, to, false, cid);
+  const findSeaPath = (from, to) => gridAStar(from, to, true, null);
 
-  function smooth(path, isWater = false) {
+  function smooth(path, isWater = false, cid = null) {
     if (path.length < 3) return path;
     const out = [path[0]];
     let i = 0;
     while (i < path.length - 1) {
       let j = path.length - 1;
-      while (j > i + 1 && !lineOfSight(path[i], path[j], isWater)) j--;
+      while (j > i + 1 && !lineOfSight(path[i], path[j], isWater, cid)) j--;
       out.push(path[j]);
       i = j;
     }
@@ -1991,6 +2106,20 @@
       const ms = a.moveState;
       const t = clamp((now - ms.start) / ms.dur, 0, 1);
       const pos = pointAlongPath(ms, t);
+      const prevP = landAt(a.lon, a.lat);
+      const nextP = landAt(pos[0], pos[1]);
+      if (nextP && nextP !== prevP && !canCrossProvince(a.cid, nextP)) {
+        a.moving = false;
+        a.moveState = null;
+        a.targetArmyId = null;
+        a.boardingShipId = null;
+        provCache.delete(a);
+        if (a.cid === S.player) {
+          const blocker = nation(nextP.owner);
+          toast(`Stopped at ${blocker ? blocker.name : 'border'} — ask for passage first`, 'warn');
+        }
+        continue;
+      }
       a.lon = pos[0];
       a.lat = pos[1];
 
@@ -2007,9 +2136,13 @@
           continue;
         } else if (now - (ms.lastRepath || 0) > 650 && dist(tgt.lon, tgt.lat, ms.goal[0], ms.goal[1]) > 0.7) {
           ms.lastRepath = now;
-          const np = findPath([a.lon, a.lat], [tgt.lon, tgt.lat]);
+          const np = findPath([a.lon, a.lat], [tgt.lon, tgt.lat], a.cid);
           if (np && np.length >= 2) {
             Object.assign(ms, buildMoveState(np, [tgt.lon, tgt.lat], CONFIG.marchSpeed, now));
+          } else {
+            a.moving = false;
+            a.moveState = null;
+            a.targetArmyId = null;
           }
         }
       }
@@ -2070,12 +2203,30 @@
   function orderMove(a, lon, lat) {
     const dest = landAt(lon, lat);
     if (!dest) { toast('That is water — armies march on land', 'warn'); return; }
-    const cid = dest.owner; // use current owner, not original dest.cid!
-    const rel = cid === S.player ? 'own' : getRel(S.player, cid);
-    if (rel === 'neutral' && !S.passage.has(cid)) { askPassage(a, lon, lat, cid); return; }
+    if (!canCrossProvince(S.player, dest)) {
+      askPassage(a, lon, lat, dest.owner, () => orderMove(a, lon, lat));
+      return;
+    }
+    const permPath = findPath([a.lon, a.lat], [lon, lat], S.player);
+    if (permPath && permPath.length >= 2) {
+      a.targetArmyId = null;
+      a.boardingShipId = null;
+      march(a, lon, lat, permPath);
+      return;
+    }
+    const rawPath = findPath([a.lon, a.lat], [lon, lat], null);
+    if (!rawPath || rawPath.length < 2) {
+      toast('No land route to that spot', 'warn');
+      return;
+    }
+    const blockerCid = firstBlockedNationOnPath(rawPath, S.player);
+    if (blockerCid) {
+      askPassage(a, lon, lat, blockerCid, () => orderMove(a, lon, lat));
+      return;
+    }
     a.targetArmyId = null;
     a.boardingShipId = null;
-    march(a, lon, lat);
+    march(a, lon, lat, rawPath);
   }
 
   function askPassage(a, lon, lat, cid, onGranted) {
@@ -2086,10 +2237,10 @@
     const card = el('div', 'modal-inner pass-card');
     card.innerHTML = `
       <header class="modal-head">
-        <div><p class="eyebrow">Border request</p><h3>March into ${esc(n.name)}?</h3></div>
+        <div><p class="eyebrow">Border request</p><h3>Cross ${esc(n.name)}?</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <p class="modal-sub">Your forces would cross into ${esc(n.name)}. Ask for permission — they may refuse.</p>
+      <p class="modal-sub">Your forces need permission to cross through ${esc(n.name)}. Ask for passage — they may refuse.</p>
       <p class="modal-sub">They are ${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label.toLowerCase()}, you are ${(IDEOLOGIES[playerIdeo()] || IDEOLOGIES.nonaligned).label.toLowerCase()} — passage odds ${pct(chance)}.</p>
       <div class="modal-actions">
         <button class="btn btn-primary" id="passAsk">Send request · ${cost} PP</button>
@@ -2144,9 +2295,9 @@
   }
 
   function march(a, lon, lat, precomputedPath = null) {
-    const path = precomputedPath || findPath([a.lon, a.lat], [lon, lat]);
+    const path = precomputedPath || findPath([a.lon, a.lat], [lon, lat], a.cid);
     if (!path || path.length < 2) {
-      if (a.cid === S.player) toast('No land route to that spot', 'warn');
+      if (a.cid === S.player) toast('No permitted land route to that spot', 'warn');
       return false;
     }
     a.from = [a.lon, a.lat];
@@ -2186,14 +2337,28 @@
       return;
     }
     a.boardingShipId = null;
-    a.targetArmyId = target.id;
     if (dist(a.lon, a.lat, target.lon, target.lat) < 0.72) {
       a.moving = false;
       a.moveState = null;
+      a.targetArmyId = target.id;
       startArmyBattle(a, target);
       return;
     }
-    march(a, target.lon, target.lat);
+    const permPath = findPath([a.lon, a.lat], [target.lon, target.lat], a.cid);
+    if (!permPath || permPath.length < 2) {
+      if (a.cid === S.player) {
+        const rawPath = findPath([a.lon, a.lat], [target.lon, target.lat], null);
+        const blockerCid = firstBlockedNationOnPath(rawPath, S.player);
+        if (blockerCid) {
+          askPassage(a, target.lon, target.lat, blockerCid, () => orderAttackArmy(a, target));
+          return;
+        }
+        toast('No land route to reach that army', 'warn');
+      }
+      return;
+    }
+    a.targetArmyId = target.id;
+    march(a, target.lon, target.lat, permPath);
   }
 
   function orderAttackShip(sh, target) {
@@ -2206,10 +2371,10 @@
       if (sh.cid === S.player) toast('Cannot attack an allied ship', 'warn');
       return;
     }
-    if (rel === 'neutral') {
-      if (sh.cid === S.player) askWarAndAttack(target.cid, () => orderAttackShip(sh, target));
-      return;
-    }
+      if (rel === 'neutral') {
+        if (sh.cid === S.player) askWarAndAttack(target.cid, () => orderAttackShip(sh, target));
+        return;
+      }
     sh.boardingArmyId = null;
     sh.disembarkPt = null;
     sh.targetShipId = target.id;
@@ -2226,7 +2391,7 @@
     const coast = findEmbarkCoast(army, ship);
     if (!coast) {
       if (army.cid === S.player) toast('No reachable coast found for troop and ship to meet', 'warn');
-      return;
+      return false;
     }
     // clear any prior boarding links
     for (const o of S.armies) if (o.boardingShipId === ship.id) o.boardingShipId = null;
@@ -2252,6 +2417,7 @@
     }
     tryCompleteBoarding(ship, army);
     if (army.cid === S.player) toast('Troop and ship heading to nearest coast to embark', 'ok');
+    return true;
   }
 
   function orderShipSail(sh, lon, lat) {
@@ -2415,6 +2581,7 @@
     const fromId = p.owner;
     const from = nation(fromId);
     const to = nation(cid);
+    p.takenFrom = fromId;
     p.owner = cid;
     p.annexed = false;
     paintOwner(p);
@@ -2458,11 +2625,13 @@
     let taken = 0;
     for (const p of S.provs) {
       const stillTheirs = p.owner === loserId;
-      const takenFromThem = p.cid === loserId && p.owner === winnerId;
+      const takenFromThem = (p.cid === loserId || p.takenFrom === loserId) && p.owner === winnerId;
       if (!stillTheirs && !takenFromThem) continue;
       if (p.owner !== winnerId) taken++;
       p.owner = winnerId;
       p.annexed = true;
+      p.takenFrom = null;
+      syncBuildingsInProvince(p);
       paintOwner(p);
       resolveBorderRegion(p);
     }
@@ -2797,8 +2966,19 @@
           });
         }
       }
-    } else if (S.neighbours.has(cid) || getRel(S.player, cid) === 'war' || getRel(S.player, cid) === 'ally') {
-      pushLog(`${n.baseName} becomes ${n.name} (${IDEOLOGIES[ideo].label})`, 'diplo');
+    } else {
+      const aiWalkouts = [...S.nations.keys()]
+        .filter((id) => id !== cid && id !== S.player && getRel(cid, id) === 'ally' && ideoAffinity(ideo, (nation(id) || {}).ideo) < 0)
+        .filter(() => Math.random() < 0.4);
+      for (const id of aiWalkouts) {
+        setRel(cid, id, 'neutral');
+        if (isVisibleNation(cid) || isVisibleNation(id)) {
+          pushLog(`${nation(id).name} ends alliance with ${n.name}`, 'diplo');
+        }
+      }
+      if (S.neighbours.has(cid) || getRel(S.player, cid) === 'war' || getRel(S.player, cid) === 'ally') {
+        pushLog(`${n.baseName} becomes ${n.name} (${IDEOLOGIES[ideo].label})`, 'diplo');
+      }
     }
     paint();
     renderHUD();
@@ -2836,9 +3016,12 @@
     setRel(S.player, cid, 'neutral');
     if (keepClaims) {
       for (const p of S.provs) {
-        if (p.owner === p.cid) continue;
-        if ((p.owner === S.player && p.cid === cid) || (p.owner === cid && p.cid === S.player)) {
+        if (p.owner === p.cid && !p.takenFrom) continue;
+        if ((p.owner === S.player && (p.cid === cid || p.takenFrom === cid))
+          || (p.owner === cid && (p.cid === S.player || p.takenFrom === S.player))) {
           p.annexed = true;
+          p.takenFrom = null;
+          syncBuildingsInProvince(p);
           paintOwner(p);
         }
       }
@@ -2852,9 +3035,11 @@
     const n = nation(cid);
     let back = 0;
     for (const p of S.provs) {
-      if (p.cid !== cid || p.owner !== S.player) continue;
+      if ((p.cid !== cid && p.takenFrom !== cid) || p.owner !== S.player) continue;
       p.owner = cid;
       p.annexed = false;
+      p.takenFrom = null;
+      syncBuildingsInProvince(p, true);
       paintOwner(p);
       resolveBorderRegion(p);
       back++;
@@ -2970,6 +3155,8 @@
     const n = nation(cid);
     p.owner = cid;
     p.annexed = true;
+    p.takenFrom = null;
+    syncBuildingsInProvince(p);
     paintOwner(p);
     resolveBorderRegion(p);
     recomputeNeighbours();
@@ -2979,6 +3166,81 @@
     document.body.classList.remove('giving');
     clearHint();
     paint(); renderHUD(); renderRail();
+  }
+
+  function notifyAllyWarDeclaration(allyId, targetId, defensive = false) {
+    if (S.phase !== 'play' || !S.player) return;
+    if (allyId === S.player || targetId === S.player) return;
+    if (getRel(S.player, allyId) !== 'ally' || getRel(S.player, targetId) !== 'neutral') return;
+    if (ownedBy(targetId) === 0) return;
+    const allyN = nation(allyId);
+    const tgtN = nation(targetId);
+    if (!allyN || !tgtN) return;
+    pushAlert({
+      cid: allyId,
+      kind: 'req',
+      reqType: `ally_war:${targetId}`,
+      eyebrow: defensive ? 'Ally under attack' : 'Ally declared war',
+      title: defensive ? `${tgtN.name} declared war on ${allyN.name}` : `${allyN.name} declared war on ${tgtN.name}`,
+      body: `Your ally ${allyN.name} is at war with ${tgtN.name}. Do you want to help them in the war?`,
+      actions: [
+        {
+          label: `Join war vs ${tgtN.name}`,
+          cls: 'btn-danger',
+          onClick: () => {
+            if (ownedBy(targetId) === 0 || getRel(S.player, targetId) === 'war') return;
+            if (getRel(S.player, targetId) === 'ally') {
+              toast(`Cannot declare war — you are allied with ${tgtN.name}`, 'warn');
+              return;
+            }
+            setRel(S.player, targetId, 'war');
+            pushLog(`You joined your ally ${allyN.name} in war against ${tgtN.name}!`, 'war');
+            toast(`Joined war against ${tgtN.name}`, 'warn');
+            renderAssets();
+            renderHUD();
+            renderRail();
+          },
+        },
+        {
+          label: 'Stay out',
+          cls: 'btn-ghost',
+          onClick: () => {
+            pushLog(`Stayed out of ${allyN.name}'s war against ${tgtN.name}`, 'turn');
+          },
+        },
+      ],
+    });
+  }
+
+  function callDefensiveAllies(aggressorId, victimId) {
+    const agg = nation(aggressorId);
+    const vic = nation(victimId);
+    if (!agg || !vic) return;
+    for (const allyId of S.nations.keys()) {
+      if (allyId === aggressorId || allyId === victimId || allyId === S.player) continue;
+      if (getRel(victimId, allyId) !== 'ally') continue;
+      if (getRel(allyId, aggressorId) !== 'neutral') continue;
+      if (ownedBy(allyId) === 0 || Math.random() > 0.55) continue;
+      setRel(allyId, aggressorId, 'war');
+      const allyN = nation(allyId);
+      if (aggressorId === S.player) {
+        pushLog(`${allyN.name} honors its alliance with ${vic.name} and declares war on you!`, 'war');
+        pushAlert({
+          cid: allyId, kind: 'war', reqType: 'war_decl', eyebrow: 'Alliance called',
+          title: `${allyN.name} joined the war against you`,
+          body: `${allyN.name} honored its defensive pact with ${vic.name}.`,
+          actions: [
+            { label: 'Inspect', cls: 'btn-danger', onClick: () => openNationRail(allyId), closeOnAct: false },
+            { label: 'Dismiss', cls: 'btn-ghost', dismiss: true },
+          ],
+        });
+      } else if (victimId === S.player) {
+        pushLog(`Your ally ${allyN.name} joins the war against ${agg.name}!`, 'gain');
+        toast(`Ally ${allyN.name} joins the war!`, 'ok');
+      } else {
+        pushLog(`${allyN.name} joins its ally ${vic.name} against ${agg.name}`, 'war');
+      }
+    }
   }
 
   function renderNationRail(body, cid) {
@@ -2993,6 +3255,7 @@
     const allyChance = odds(0.5, aff);
     const conquered = cid !== S.player && ownedBy(cid) === 0;
     const aiWars = [...S.nations.keys()].filter((other) => other !== cid && other !== S.player && getRel(cid, other) === 'war');
+    const aiAllies = [...S.nations.keys()].filter((other) => other !== cid && getRel(cid, other) === 'ally' && ownedBy(other) > 0);
     let actions = '';
     let oddsNote = '';
     if (conquered) {
@@ -3001,13 +3264,15 @@
     } else if (cid !== S.player) {
       if (rel === 'war') {
         oddsNote = '<p class="rail-note">At war. Open Treaty to end it on your terms — or keep marching.</p>';
+      } else if (rel === 'ally') {
+        actions = `<button class="btn btn-warn" id="declWar" disabled title="End alliance first to declare war">Declare war · ${polCost('war')} PP</button>
+          <button class="btn btn-danger" id="endAlly">End alliance</button>`;
+        oddsNote = '<p class="rail-note">Allied — you cannot declare war on each other while allied. End the alliance first to break ties.</p>';
       } else {
         actions = `<button class="btn btn-warn" id="declWar">Declare war · ${polCost('war')} PP</button>
-          <button class="btn btn-primary" id="reqAlly" ${rel === 'ally' ? 'disabled' : ''}>${rel === 'ally' ? 'Allied' : `Alliance · ${polCost('ally')} PP`}</button>`;
-        if (rel !== 'ally') {
-          const lean = n.ideo === playerIdeo() ? 'same government' : aff > 0 ? 'a little goodwill' : aff < 0 ? 'opposing governments' : 'no lean either way';
-          oddsNote = `<p class="rail-note">Acceptance ${pct(allyChance)} — ${lean} (you are ${(IDEOLOGIES[playerIdeo()] || IDEOLOGIES.nonaligned).label.toLowerCase()}, they are ${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label.toLowerCase()})</p>`;
-        }
+          <button class="btn btn-primary" id="reqAlly">Alliance · ${polCost('ally')} PP</button>`;
+        const lean = n.ideo === playerIdeo() ? 'same government' : aff > 0 ? 'a little goodwill' : aff < 0 ? 'opposing governments' : 'no lean either way';
+        oddsNote = `<p class="rail-note">Acceptance ${pct(allyChance)} — ${lean} (you are ${(IDEOLOGIES[playerIdeo()] || IDEOLOGIES.nonaligned).label.toLowerCase()}, they are ${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label.toLowerCase()})</p>`;
       }
     }
     box.innerHTML = `
@@ -3020,9 +3285,10 @@
         <div class="flag-wrap"><img src="${nationFlagUrl(n, 80)}" alt="" data-flag /></div>
         <div><h2>${esc(n.name)}</h2><p class="rel-${rel}">${relWord(rel)}</p></div>
       </div>
-      ${prov && prov.owner !== prov.cid ? `<p class="rail-note">Held by ${esc((nation(prov.owner) || {}).name || '—')}${prov.annexed ? '' : ' · war claim'}</p>` : ''}
+      ${prov && prov.owner !== prov.cid ? `<p class="rail-note">Held by ${esc((nation(prov.owner) || {}).name || '—')}${prov.annexed ? '' : ' · war claim (buildings locked)'}</p>` : ''}
       ${here.length ? `<p class="rail-note">${fmt(here.reduce((s, a) => s + a.inf, 0))} infantry standing here</p>` : ''}
       ${aiWars.length ? `<p class="rail-note rel-war">At war with: ${esc(aiWars.map((id) => nation(id).name).slice(0, 3).join(', '))}${aiWars.length > 3 ? '…' : ''}</p>` : ''}
+      ${aiAllies.length ? `<p class="rail-note rel-ally">Allied with: ${esc(aiAllies.map((id) => nation(id).name).slice(0, 3).join(', '))}${aiAllies.length > 3 ? '…' : ''}</p>` : ''}
       <dl class="rail-stats">
         <div><dt>Government</dt><dd>${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label}</dd></div>
         <div><dt>Capital</dt><dd>${esc(n.capital || '—')}</dd></div>
@@ -3046,14 +3312,29 @@
     $('#openTreaty')?.addEventListener('click', () => openTreaty(cid));
     $('#giveTerr')?.addEventListener('click', () => (S.giveTo === cid ? cancelGive() : startGive(cid)));
     const war = $('#declWar');
-    if (war) war.addEventListener('click', () => {
+    if (war && !war.disabled) war.addEventListener('click', () => {
+      if (getRel(S.player, cid) === 'ally') {
+        toast('You cannot declare war on an ally — end the alliance first', 'warn');
+        return;
+      }
       const cost = polCost('war');
       if (S.pp < cost) { toast(`War costs ${cost} political power`, 'warn'); return; }
       S.pp -= cost;
       setRel(S.player, cid, 'war');
       pushLog(`${n.name}: war declared`, 'war');
       toast(`You are at war with ${n.name}`, 'warn');
+      callDefensiveAllies(S.player, cid);
       renderHUD(); renderAssets(); renderRail();
+    });
+    const endAllyBtn = $('#endAlly');
+    if (endAllyBtn) endAllyBtn.addEventListener('click', () => {
+      setRel(S.player, cid, 'neutral');
+      S.passage.delete(cid);
+      S.aiPassage.delete(cid);
+      clearAlertsFor(cid);
+      pushLog(`You ended your alliance with ${n.name}`, 'war');
+      toast(`Alliance with ${n.name} ended`, 'warn');
+      paint(); renderHUD(); renderRail();
     });
     const ally = $('#reqAlly');
     if (ally && !ally.disabled) ally.addEventListener('click', () => {
@@ -3068,7 +3349,7 @@
         pushLog(`${n.name} declines your alliance`, 'war');
         toast(`${n.name} declined`, 'warn');
       }
-      renderHUD(); renderArmies(); renderShips(); renderRail();
+      paint(); renderHUD(); renderArmies(); renderShips(); renderRail();
     });
   }
 
@@ -3242,20 +3523,23 @@
       list.appendChild(el('p', 'empty', 'Nothing built yet. Factories come first — they make resources.'));
     }
     for (const c of myCities()) {
+      const st = buildingState(c);
       const row = el('button', 'asset-row');
-      row.innerHTML = `<span class="ai city"></span><span class="an">${esc(c.name)}</span><span class="av">city</span>`;
+      row.innerHTML = `<span class="ai city"></span><span class="an">${esc(c.name)}</span><span class="av${st.usable ? '' : ' rel-war'}">${st.usable ? 'city' : 'occupied'}</span>`;
       row.addEventListener('click', () => openCity(c));
       list.appendChild(row);
     }
     for (const f of myFacts()) {
+      const st = buildingState(f);
       const row = el('button', 'asset-row');
-      row.innerHTML = `<span class="ai fact${f.active ? ' on' : ''}"></span><span class="an">${esc(f.name)}</span><span class="av">L${f.level}${f.active ? ` · ${rateOf(f)}/10s` : ' · idle'}</span>`;
+      row.innerHTML = `<span class="ai fact${f.active && st.usable ? ' on' : ''}"></span><span class="an">${esc(f.name)}</span><span class="av${st.usable ? '' : ' rel-war'}">L${f.level}${!st.usable ? ' · occupied' : f.active ? ` · ${rateOf(f)}/10s` : ' · idle'}</span>`;
       row.addEventListener('click', () => openFactory(f));
       list.appendChild(row);
     }
     for (const d of myDocks()) {
+      const st = buildingState(d);
       const row = el('button', 'asset-row');
-      row.innerHTML = `<span class="ai dock"></span><span class="an">${esc(d.name)}</span><span class="av">dock</span>`;
+      row.innerHTML = `<span class="ai dock"></span><span class="an">${esc(d.name)}</span><span class="av${st.usable ? '' : ' rel-war'}">${st.usable ? 'dock' : 'occupied'}</span>`;
       row.addEventListener('click', () => openDock(d));
       list.appendChild(row);
     }
@@ -3421,16 +3705,21 @@
     const cities = S.cities.filter((c) => c.cid === cid);
     const facts = S.factories.filter((f) => f.cid === cid);
     const docks = S.docks.filter((d) => d.cid === cid);
+    const usableCities = cities.filter((c) => buildingState(c).usable);
+    const usableFacts = facts.filter((f) => buildingState(f).usable);
+    const usableDocks = docks.filter((d) => buildingState(d).usable);
     const armies = S.armies.filter((a) => a.cid === cid);
     const ships = S.ships.filter((s) => s.cid === cid);
     const n = nation(cid);
+    const myWars = [...S.nations.keys()].filter((other) => other !== cid && getRel(cid, other) === 'war' && ownedBy(other) > 0);
+    const coastalOwned = owned.filter((p) => getProvCoast(p).length > 0);
 
     let needPaint = false;
     let acted = false; // realistic pace: at most 1 build, upgrade, or recruitment action per think step
 
     // 1. Build factories to survive & earn resources (first factory always comes first)
     const maxFacts = clamp(Math.ceil(owned.length / 4) + 1, 2, 4);
-    if (!acted && ai.res >= CONFIG.factoryCost && (facts.length === 0 || (cities.length >= 1 && facts.length < maxFacts && ai.res >= 110 && Math.random() < 0.45))) {
+    if (!acted && ai.res >= CONFIG.factoryCost && (facts.length === 0 || (usableCities.length >= 1 && facts.length < maxFacts && ai.res >= 110 && Math.random() < 0.45))) {
       const p = owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
       const near = [...S.cities, ...S.factories, ...S.docks].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
@@ -3439,6 +3728,7 @@
         const f = { id: `f${S.seq++}`, cid, name: `Factory ${facts.length + 1}`, lon, lat, level: 1, active: true, provId: p.pid };
         S.factories.push(f);
         facts.push(f);
+        usableFacts.push(f);
         needPaint = true;
         acted = true;
       }
@@ -3455,14 +3745,15 @@
         const c = { id: `c${S.seq++}`, cid, name: defaultCityName(p), lon, lat, provId: p.pid };
         S.cities.push(c);
         cities.push(c);
+        usableCities.push(c);
         needPaint = true;
         acted = true;
       }
     }
 
-    // 3. Upgrade an existing factory when prosperous
-    if (!acted && facts.length > 0 && cities.length > 0 && Math.random() < 0.45) {
-      const upTarget = facts.find((f) => f.level < 6 && (f.level < 5 || ai.research6 || ai.rp >= CONFIG.lvl6RP));
+    // 3. Upgrade an existing usable factory when prosperous
+    if (!acted && usableFacts.length > 0 && cities.length > 0 && Math.random() < 0.45) {
+      const upTarget = usableFacts.find((f) => f.level < 6 && (f.level < 5 || ai.research6 || ai.rp >= CONFIG.lvl6RP));
       if (upTarget) {
         const next = upTarget.level + 1;
         if (next === 6 && !ai.research6 && ai.rp >= CONFIG.lvl6RP) {
@@ -3479,9 +3770,10 @@
       }
     }
 
-    // 4. Occasionally build a dock on coast & recruit navy (one action)
-    if (!acted && cities.length >= 1 && facts.length >= 1 && docks.length === 0 && ai.res >= CONFIG.dockCost + 45 && Math.random() < 0.18) {
-      const p = owned[Math.floor(Math.random() * owned.length)];
+    // 4. Build a dock on coast & recruit navy (ships)
+    const wantDocks = coastalOwned.length >= 8 ? 2 : 1;
+    if (!acted && cities.length >= 1 && facts.length >= 1 && coastalOwned.length > 0 && docks.length < wantDocks && ai.res >= CONFIG.dockCost + (docks.length ? 90 : 25) && Math.random() < (docks.length ? 0.14 : 0.34)) {
+      const p = coastalOwned[Math.floor(Math.random() * coastalOwned.length)];
       const coast = getProvCoast(p);
       if (coast.length) {
         const pt = coast[Math.floor(Math.random() * coast.length)];
@@ -3497,26 +3789,29 @@
           };
           S.docks.push(d);
           docks.push(d);
+          usableDocks.push(d);
           needPaint = true;
           acted = true;
         }
       }
     }
-    if (!acted && docks.length > 0 && ships.length < 2 && ai.res >= CONFIG.navyCost + 40 && Math.random() < 0.22) {
+    const maxShips = myWars.length ? 3 : 2;
+    if (!acted && usableDocks.length > 0 && ships.length < maxShips && ai.res >= CONFIG.navyCost + 20 && Math.random() < (myWars.length ? 0.48 : 0.32)) {
       ai.res -= CONFIG.navyCost;
-      spawnShip(docks[0]);
+      const d = usableDocks[Math.floor(Math.random() * usableDocks.length)];
+      const ship = spawnShip(d);
+      ships.push(ship);
       needPaint = true;
       acted = true;
     }
 
-    // 5. Gradually recruit infantry (1 at a time in game rules, small realistic batch per tick) or level up
-    const myWars = [...S.nations.keys()].filter((other) => other !== cid && getRel(cid, other) === 'war' && ownedBy(other) > 0);
-    if (!acted && cities.length > 0 && ai.res >= CONFIG.infCost * 2 && (armies.length < 3 || infOf(cid) < (myWars.length ? 45 : 28))) {
+    // 5. Gradually recruit infantry ONLY at usable cities (not locked out by active war occupation)
+    if (!acted && usableCities.length > 0 && ai.res >= CONFIG.infCost * 2 && (armies.length < 3 || infOf(cid) < (myWars.length ? 45 : 28))) {
       const maxBatch = myWars.length ? 5 : 3;
       const count = Math.min(maxBatch, Math.floor((ai.res - 25) / CONFIG.infCost));
       if (count >= 1) {
-        const c = cities[Math.floor(Math.random() * cities.length)];
-        const p = landAt(c.lon, c.lat);
+        const c = usableCities[Math.floor(Math.random() * usableCities.length)];
+        const p = buildingProv(c);
         if (p && p.owner === cid) {
           ai.res -= count * CONFIG.infCost;
           spawnInfantry(c.lon, c.lat, count, p, cid);
@@ -3546,24 +3841,74 @@
       }
     }
 
-    // 7. Diplomacy & AI wars (only after nations have had time to establish economies)
-    const nb = [...neighboursOf(cid)];
+    // 7. AI-vs-AI Alliances & Wars (only after nations have had time to establish economies)
+    const nb = neighboursOf(cid);
+    const myAllies = [...S.nations.keys()].filter((other) => other !== cid && getRel(cid, other) === 'ally' && ownedBy(other) > 0);
+    if (myWars.length === 0 && nowSec > 55 && nowSec >= (ai.allyCooldown || 55) && myAllies.length < 2) {
+      const aCost = ideoCost(n.ideo, 'ally');
+      if (ai.pp >= aCost && Math.random() < 0.09) {
+        const refPt = owned[0].center;
+        const pool = [];
+        const topoNb = S.countryNb.get(cid) || new Set();
+        for (const other of S.nations.keys()) {
+          if (other === cid || other === S.player) continue;
+          if (getRel(cid, other) !== 'neutral' || ownedBy(other) === 0) continue;
+          const otherN = nation(other);
+          const aff = ideoAffinity(n.ideo, otherN.ideo);
+          if (aff < 0) continue;
+          const otherAllies = [...S.nations.keys()].filter((x) => x !== other && getRel(other, x) === 'ally' && ownedBy(x) > 0).length;
+          if (otherAllies >= 3) continue;
+          const otherProv = S.provs.find((p) => p.owner === other);
+          const d = otherProv ? dist(refPt[0], refPt[1], otherProv.center[0], otherProv.center[1]) : 999;
+          const regional = nb.has(other) || topoNb.has(other) || d < 40;
+          if (!regional && aff < 0.25) continue;
+          const score = aff * 40 + (nb.has(other) ? 18 : topoNb.has(other) ? 12 : 0) - d * 0.4;
+          pool.push({ other, aff, score });
+        }
+        if (pool.length) {
+          pool.sort((a, b) => b.score - a.score);
+          const pick = pool[Math.floor(Math.random() * Math.min(4, pool.length))];
+          ai.pp -= aCost;
+          ai.allyCooldown = nowSec + 120 + Math.random() * 140;
+          if (Math.random() < odds(0.52, pick.aff)) {
+            setRel(cid, pick.other, 'ally');
+            pushLog(`${n.name} and ${nation(pick.other).name} form an alliance`, 'diplo');
+          }
+        }
+      }
+    }
 
     if (myWars.length === 0 && nowSec > 90 && nowSec >= ai.warCooldown && armies.length > 0 && infOf(cid) >= 12) {
       const wCost = ideoCost(n.ideo, 'war');
-      if (ai.pp >= wCost && nb.length > 0) {
-        const aggr = n.ideo === 'nationalist' ? 0.10 : n.ideo === 'communist' ? 0.07 : n.ideo === 'nonaligned' ? 0.04 : 0.02;
+      if (ai.pp >= wCost) {
+        const aggr = n.ideo === 'nationalist' ? 0.11 : n.ideo === 'communist' ? 0.08 : n.ideo === 'nonaligned' ? 0.045 : 0.025;
         if (Math.random() < aggr) {
-          // pick a neighbour (prefer non-ally, negative affinity, avoid swarming player early)
-          const targets = nb.filter((other) => {
-            if (getRel(cid, other) !== 'neutral') return false;
+          const refPt = owned[0].center;
+          const candIds = new Set([...nb, ...(S.countryNb.get(cid) || [])]);
+          // Coastal powers with ships can also wage overseas wars against other coastal nations
+          if (ships.length > 0 && coastalOwned.length > 0) {
+            const seaTargets = [];
+            for (const other of S.nations.keys()) {
+              if (other === cid || candIds.has(other)) continue;
+              if (getRel(cid, other) !== 'neutral' || ownedBy(other) === 0) continue;
+              const otherCoast = S.provs.find((p) => p.owner === other && getProvCoast(p).length > 0);
+              if (!otherCoast) continue;
+              const d = dist(refPt[0], refPt[1], otherCoast.center[0], otherCoast.center[1]);
+              if (d < 44) seaTargets.push({ other, d });
+            }
+            seaTargets.sort((a, b) => a.d - b.d);
+            for (const st of seaTargets.slice(0, 4)) candIds.add(st.other);
+          }
+
+          const targets = [...candIds].filter((other) => {
+            if (other === cid || getRel(cid, other) !== 'neutral') return false;
             if (ownedBy(other) === 0) return false;
             if (other === S.player && nowSec < 120) return false;
             return true;
           });
           if (targets.length) {
             targets.sort((x, y) => ideoAffinity(n.ideo, nation(x).ideo) - ideoAffinity(n.ideo, nation(y).ideo));
-            const tgtId = targets[Math.floor(Math.random() * Math.min(2, targets.length))];
+            const tgtId = targets[Math.floor(Math.random() * Math.min(3, targets.length))];
             ai.pp -= wCost;
             ai.warCooldown = nowSec + 65;
             setRel(cid, tgtId, 'war');
@@ -3585,7 +3930,13 @@
               renderHUD(); renderRail();
             } else {
               pushLog(`${n.name} declares war on ${nation(tgtId).name}`, 'war');
+              if (getRel(S.player, cid) === 'ally') {
+                notifyAllyWarDeclaration(cid, tgtId, false);
+              } else if (getRel(S.player, tgtId) === 'ally') {
+                notifyAllyWarDeclaration(tgtId, cid, true);
+              }
             }
+            callDefensiveAllies(cid, tgtId);
           }
         }
       }
@@ -3694,7 +4045,8 @@
     // 8. Wartime army & ship movement for AI
     if (myWars.length > 0) {
       const targetCid = myWars[0];
-      const idleArmies = armies.filter((a) => !a.moving && !a.battling);
+      const idleArmies = armies.filter((a) => !a.moving && !a.battling && !a.boardingShipId);
+      const reservedShips = new Set();
       for (const a of idleArmies) {
         const enemyArmies = S.armies.filter((e) => myWars.includes(e.cid) && !e.battling);
         const enemyProvs = S.provs.filter((p) => myWars.includes(p.owner));
@@ -3706,7 +4058,7 @@
           enemyArmies.sort((x, y) => dist(a.lon, a.lat, x.lon, x.lat) - dist(a.lon, a.lat, y.lon, y.lat));
           const closestEnemy = enemyArmies[0];
           if (dist(a.lon, a.lat, closestEnemy.lon, closestEnemy.lat) < 12 && armyStrength(a) >= armyStrength(closestEnemy) * 0.85) {
-            const p = findPath([a.lon, a.lat], [closestEnemy.lon, closestEnemy.lat]);
+            const p = findPath([a.lon, a.lat], [closestEnemy.lon, closestEnemy.lat], cid);
             if (p && p.length >= 2) {
               a.targetArmyId = closestEnemy.id;
               march(a, closestEnemy.lon, closestEnemy.lat, p);
@@ -3720,10 +4072,12 @@
             if (march(a, ep.center[0], ep.center[1])) { picked = true; break; }
           }
         }
-        // if landlocked from enemy, try embarking on an idle empty AI ship
+        // if landlocked from enemy, embark onto an idle empty AI ship
         if (!picked && ships.length > 0) {
-          const emptyShip = ships.find((s) => !s.moving && !s.battling && !s.boardingArmyId && (!s.cargo || s.cargo.inf <= 0));
-          if (emptyShip) orderEmbark(a, emptyShip);
+          const emptyShip = ships.find((s) => !reservedShips.has(s.id) && !s.moving && !s.battling && !s.boardingArmyId && (!s.cargo || s.cargo.inf <= 0));
+          if (emptyShip && orderEmbark(a, emptyShip)) {
+            reservedShips.add(emptyShip.id);
+          }
         }
       }
 
@@ -3731,19 +4085,20 @@
       for (const sh of ships) {
         if (sh.moving || sh.battling || sh.boardingArmyId) continue;
         if (sh.cargo && sh.cargo.inf > 0) {
-          const enemyShip = S.ships.find((es) => myWars.includes(es.cid) && !es.battling && shipStrength(sh) > shipStrength(es));
-          if (enemyShip && dist(sh.lon, sh.lat, enemyShip.lon, enemyShip.lat) < 18) {
-            orderAttackShip(sh, enemyShip);
-            continue;
+          const enemyShips = S.ships.filter((es) => myWars.includes(es.cid) && !es.battling && shipStrength(sh) >= shipStrength(es));
+          if (enemyShips.length) {
+            enemyShips.sort((x, y) => dist(sh.lon, sh.lat, x.lon, x.lat) - dist(sh.lon, sh.lat, y.lon, y.lat));
+            if (dist(sh.lon, sh.lat, enemyShips[0].lon, enemyShips[0].lat) < 24) {
+              orderAttackShip(sh, enemyShips[0]);
+              continue;
+            }
           }
-          const enemyProvs = S.provs.filter((p) => myWars.includes(p.owner));
+          const enemyProvs = S.provs.filter((p) => myWars.includes(p.owner) && getProvCoast(p).length > 0);
           if (enemyProvs.length) {
             enemyProvs.sort((x, y) => dist(sh.lon, sh.lat, x.center[0], x.center[1]) - dist(sh.lon, sh.lat, y.center[0], y.center[1]));
-            for (const ep of enemyProvs.slice(0, 4)) {
-              if (getProvCoast(ep).length) {
-                orderShipToLand(sh, ep.center[0], ep.center[1], ep);
-                break;
-              }
+            for (const ep of enemyProvs.slice(0, 6)) {
+              orderShipToLand(sh, ep.center[0], ep.center[1], ep);
+              if (sh.moving) break;
             }
           }
         }
@@ -3753,14 +4108,27 @@
       if (targetCid !== S.player && Math.random() < 0.04 && infOf(cid) === 0 && homeLeft(cid).share < 0.5) {
         setRel(cid, targetCid, 'neutral');
         for (const p of S.provs) {
-          if ((p.owner === cid && p.cid === targetCid) || (p.owner === targetCid && p.cid === cid)) {
+          if ((p.owner === cid && (p.cid === targetCid || p.takenFrom === targetCid))
+            || (p.owner === targetCid && (p.cid === cid || p.takenFrom === cid))) {
             p.annexed = true;
+            p.takenFrom = null;
+            syncBuildingsInProvince(p);
             paintOwner(p);
             resolveBorderRegion(p);
           }
         }
         rebuildBorders();
+        renderAssets();
         pushLog(`${n.name} and ${nation(targetCid).name} sign white peace`, 'diplo');
+      }
+    } else if (coastalOwned.length > 0) {
+      // Peace time: return loaded AI ships to friendly shores so troops disembark
+      for (const sh of ships) {
+        if (sh.moving || sh.battling || sh.boardingArmyId) continue;
+        if (sh.cargo && sh.cargo.inf > 0) {
+          const homeP = coastalOwned[0];
+          orderShipToLand(sh, homeP.center[0], homeP.center[1], homeP);
+        }
       }
     }
 
@@ -3864,6 +4232,7 @@
           research6: false,
           nextThink: 14 + Math.random() * 46,
           warCooldown: 0,
+          allyCooldown: 45 + Math.random() * 90,
           ideoCooldown: 45 + Math.random() * 130,
           reqCooldown: 35 + Math.random() * 90,
         });
@@ -3879,7 +4248,7 @@
     document.body.classList.remove('giving');
     S.railMode = 'home';
     provSel.setAttribute('d', '');
-    for (const p of S.provs) { p.owner = p.cid; p.annexed = false; }
+    for (const p of S.provs) { p.owner = p.cid; p.annexed = false; p.takenFrom = null; }
     for (const p of S.provs) if (p.owner === S.player) resolveBorderRegion(p);
     recomputeNeighbours();
 
@@ -3939,7 +4308,7 @@
       if (S.phase !== 'play') return;
       let gained = 0;
       for (const f of S.factories) {
-        if (!f.active) continue;
+        if (!f.active || !buildingState(f).usable) continue;
         const amt = rateOf(f);
         if (f.cid === S.player) {
           gained += amt;
@@ -3970,10 +4339,12 @@
       window.__AOW = {
         S, CONFIG, IDEOLOGIES, ideoAffinity, ideologyColor, nationFlagUrl, nationNameForIdeo,
         landAt, findPath, findSeaPath, findNearestOwnedCoast, openBuild, openFactory, openCity, openDock,
+        buildingProv, buildingState, syncBuildingsInProvince,
         startGame, selectNation, march, sailShip, orderMove, orderAttackArmy, orderAttackShip, orderEmbark,
         orderShipToLand, renderHUD, paint, selectArmy, selectShip, selectProvince, openNationRail, homeRail,
         selfRail, setIdeology, openTreaty, startGive, giveProvince, capitulate, homeLeft, claimProvince,
-        resolveBattles, spawnInfantry, spawnShip, armyProv, renderRail, rebuildBorders,
+        endWar, returnLand, resolveBattles, spawnInfantry, spawnShip, armyProv, renderRail, rebuildBorders,
+        rebuildOutlines, notifyAllyWarDeclaration, callDefensiveAllies,
         pushAlert, dismissAlert, renderAlerts,
       };
     }

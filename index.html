@@ -61,6 +61,16 @@
           <path id="sphere" fill="none" stroke="#2a4a48" stroke-width="0.8"></path>
           <path id="coastline" fill="none" stroke="#04100f" stroke-width="0.7" stroke-linejoin="round"></path>
           <path id="borders" fill="none" stroke="#04100f" stroke-width="0.95" stroke-linejoin="round"></path>
+          <mask id="ownMask" maskUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000">
+            <rect x="-200" y="-200" width="1400" height="1000" fill="white" />
+            <path id="ownMaskCut" fill="black" stroke="black" stroke-width="0.55" stroke-linejoin="round" vector-effect="non-scaling-stroke" d=""></path>
+          </mask>
+          <mask id="allyMask" maskUnits="userSpaceOnUse" x="-200" y="-200" width="1400" height="1000">
+            <rect x="-200" y="-200" width="1400" height="1000" fill="white" />
+            <path id="allyMaskCut" fill="black" stroke="black" stroke-width="0.55" stroke-linejoin="round" vector-effect="non-scaling-stroke" d=""></path>
+          </mask>
+          <path id="allyOutline" class="ally-outline" mask="url(#allyMask)" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke" d=""></path>
+          <path id="ownOutline" class="own-outline" mask="url(#ownMask)" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke" d=""></path>
           <g id="cityLayer"></g>
           <g id="factoryLayer"></g>
           <g id="dockLayer"></g>
