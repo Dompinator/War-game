@@ -6030,8 +6030,11 @@
         cca2: nationData.cca2, color: nationData.color, ideo: nationData.ideo,
         ideoStart: nationData.ideoStart,
       } : null,
-      provinces: S.provs.filter((p) => p.owner === cid || p.cid === cid)
-        .map((p) => ({ pid: p.pid, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
+      // Send the full ownership index so the host also learns when this player loses
+      // a previously captured province (otherwise the old owner can remain stuck).
+      provinces: S.provs.map((p) => ({
+        pid: p.pid, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom,
+      })),
       pairRel: [...S.pairRel].filter(([key]) => key.split('|').includes(cid)),
       entities: {
         cities: own(S.cities), factories: own(S.factories), universities: own(S.universities),
@@ -6063,6 +6066,8 @@
     for (const data of payload.provinces || []) {
       const p = S.byId.get(data.pid);
       if (!p) continue;
+      // Only accept ownership records involving this player's nation or its original provinces.
+      if (p.owner !== cid && data.owner !== cid && p.cid !== cid) continue;
       p.owner = data.owner;
       p.annexed = !!data.annexed;
       p.takenFrom = data.takenFrom || null;
