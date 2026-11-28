@@ -3778,6 +3778,10 @@
       }
       shipProc.add(s1.id);
       shipProc.add(s2.id);
+      if (S.multiplayer && S.isHost) {
+        S.hostCombatAuthority.add(s1.id);
+        S.hostCombatAuthority.add(s2.id);
+      }
       anyShipChanged = true;
 
       const p1 = shipStrength(s1);
@@ -3874,6 +3878,10 @@
       }
       planeProc.add(pl.id);
       if (kind === 'plane') planeProc.add(tgt.id);
+      if (S.multiplayer && S.isHost) {
+        S.hostCombatAuthority.add(pl.id);
+        if (tgt && tgt.id) S.hostCombatAuthority.add(tgt.id);
+      }
       anyPlaneChanged = true;
 
       const rate = CONFIG.battleDmg;
@@ -3950,6 +3958,7 @@
 
     if (S.planes.some((p) => p.hp <= 0)) {
       for (const p of S.planes) {
+        if (p.hp <= 0 && S.multiplayer && S.isHost) S.hostDeadEntities.add(p.id);
         if (p.hp <= 0 && p.id === S.selPlane) { S.selPlane = null; S.railMode = 'home'; }
       }
       S.planes = S.planes.filter((p) => p.hp > 0);
@@ -3958,6 +3967,7 @@
     }
     if (S.armies.some((a) => a.inf <= 0)) {
       for (const a of S.armies) {
+        if (a.inf <= 0 && S.multiplayer && S.isHost) S.hostDeadEntities.add(a.id);
         if (a.inf <= 0 && a.id === S.selArmy) { S.selArmy = null; S.railMode = 'home'; }
       }
       S.armies = S.armies.filter((a) => a.inf > 0);
@@ -3965,6 +3975,7 @@
       renderHUD(); renderRail();
     }
     if (sunkPlaneShips.size) {
+      if (S.multiplayer && S.isHost) for (const id of sunkPlaneShips) S.hostDeadEntities.add(id);
       if (S.selShip && sunkPlaneShips.has(S.selShip)) { S.selShip = null; S.railMode = 'home'; }
       S.ships = S.ships.filter((s) => !sunkPlaneShips.has(s.id));
       renderShips(); renderHUD(); renderRail();
@@ -6106,15 +6117,34 @@
         if (S.hostDeadEntities.has(source.id)) continue;
         const existing = currentById.get(source.id);
         let next = source;
-        if (name === 'armies' && existing && S.hostCombatAuthority.has(source.id)) {
-          // Movement/orders may still update, but only the host can change battle strength/outcome.
-          next = {
-            ...source,
-            inf: existing.inf,
-            battling: !!existing.battling,
-            battleWith: existing.battleWith || null,
-            battleKind: existing.battleKind || null,
-          };
+        if (existing && S.hostCombatAuthority.has(source.id)) {
+          // Clients may continue to submit movement/orders, but combat health,
+          // cargo losses and battle links are exclusively host-authoritative.
+          if (name === 'armies') {
+            next = {
+              ...source,
+              inf: existing.inf,
+              battling: !!existing.battling,
+              battleWith: existing.battleWith || null,
+              battleKind: existing.battleKind || null,
+            };
+          } else if (name === 'ships') {
+            next = {
+              ...source,
+              cargo: existing.cargo ? { ...existing.cargo } : source.cargo,
+              battling: !!existing.battling,
+              battleWith: existing.battleWith || null,
+              battleKind: existing.battleKind || null,
+            };
+          } else if (name === 'planes') {
+            next = {
+              ...source,
+              hp: existing.hp,
+              battling: !!existing.battling,
+              battleWith: existing.battleWith || null,
+              battleKind: existing.battleKind || null,
+            };
+          }
         }
         accepted.push(next);
       }
