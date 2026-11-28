@@ -6326,9 +6326,16 @@
       }
       renderHUD();
       updateClock();
-      if (S.multiplayer && S.isHost) broadcastState();
-      else if (S.multiplayer) publishPlayerState();
     }, 1000);
+
+    // Network snapshots run independently of the one-second economy/AI tick.
+    // 500ms keeps remote world changes responsive without flooding Realtime.
+    setInterval(() => {
+      if (S.multiplayer && S.phase === 'play') {
+        if (S.isHost) broadcastState();
+        else publishPlayerState();
+      }
+    }, 500);
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
       window.__AOW = {
