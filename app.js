@@ -23,8 +23,8 @@
     lvl6RP: 38,
     ppEvery: 10, // seconds per political power
     rpEvery: 20, // seconds per research point
-    marchSpeed: 0.8, // degrees of map distance per second — constant, never scaled by trip length
-    shipSpeed: 0.38, // degrees of map distance per second for ships
+    marchSpeed: 1.8, // constant visual map speed (SVG units/sec) for armies — never scaled by distance
+    shipSpeed: 0.95, // constant visual map speed (SVG units/sec) for ships — never scaled by distance
     battleDmg: 0.24, // share of strength traded per second of battle
     recruit: 1,
     recruitCost: 5,
@@ -65,7 +65,10 @@
     rel: new Map(), // player<->other convenience mirror
     pairRel: new Map(), // symmetric nation-to-nation relations: "a|b" -> 'war'|'ally'|'neutral'
     passage: new Set(),
-    ai: new Map(), // cid -> { res, pp, rp, ppAcc, rpAcc, research6, nextThink, warCooldown, ideoCooldown }
+    aiPassage: new Set(), // AI nations granted passage across player territory
+    alerts: [], // bottom-left notifications & incoming requests
+    nextReqAt: 45,
+    ai: new Map(), // cid -> { res, pp, rp, ppAcc, rpAcc, research6, nextThink, warCooldown, ideoCooldown, reqCooldown }
     cities: [],
     factories: [],
     docks: [],
@@ -198,103 +201,230 @@
   }
 
   const ideoCache = new Map();
-  function countryIdeoFlag(n, ideo) {
-    const key = `${n ? n.id : '0'}:${ideo}`;
-    if (ideoCache.has(key)) return ideoCache.get(key);
+  const ideoPending = new Set();
+  let flagRefreshTimer = 0;
+  function scheduleFlagRefresh() {
+    if (flagRefreshTimer) return;
+    flagRefreshTimer = setTimeout(() => {
+      flagRefreshTimer = 0;
+      if (S.phase === 'play') {
+        renderHUD();
+        renderArmies();
+        renderShips();
+        renderRail();
+        renderAlerts();
+      }
+    }, 40);
+  }
+
+  function fallbackIdeoSvg(n, ideo) {
+    const h = hashStr(`${n ? n.id : '0'}:${ideo}`);
+    const pal = {
+      communist: ['#9f1d18', '#f2c64f'],
+      nationalist: ['#1c1f24', '#d8a648'],
+      democratic: ['#20588d', '#f2f5f7'],
+      nonaligned: ['#2e6b54', '#e8ece9'],
+    }[ideo] || ['#2e6b54', '#e8ece9'];
+    const [c1, c2] = pal;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"><rect width="60" height="40" fill="${c1}"/><rect x="3" y="3" width="54" height="34" fill="none" stroke="${c2}" stroke-width="1.4" opacity="0.75"/><circle cx="30" cy="20" r="${5 + (h % 3)}" fill="none" stroke="${c2}" stroke-width="1.8"/></svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
+  function drawStar(ctx, cx, cy, spikes, outerR, innerR) {
+    ctx.beginPath();
+    let rot = -Math.PI / 2;
+    const step = Math.PI / spikes;
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const x = cx + Math.cos(rot) * r;
+      const y = cy + Math.sin(rot) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+      rot += step;
+    }
+    ctx.closePath();
+  }
+
+  function composeFlagVariant(img, n, ideo) {
+    const W = 84, H = 56;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fallbackIdeoSvg(n, ideo);
 
     const h1 = hashStr(`${n ? n.id : '0'}:${n ? n.cca2 : ''}:${ideo}:1`);
     const h2 = hashStr(`${n ? n.id : '0'}:${ideo}:2`);
-    const m = /^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\)$/i.exec((n && n.baseColor) || '');
-    const baseHue = m ? +m[1] : (h1 % 360);
 
-    const palettes = {
-      communist: [
-        ['#9f1d18', '#f2c64f', `hsl(${(baseHue + 10) % 360} 58% 26%)`],
-        ['#b8251e', '#f5d167', '#1a1617'],
-        ['#8e1919', '#f7e5b4', `hsl(${(baseHue + 180) % 360} 42% 30%)`],
-        ['#c22820', '#f0b840', '#2b1315'],
-      ],
-      nationalist: [
-        ['#181b20', '#d19738', `hsl(${baseHue} 52% 32%)`],
-        ['#231b19', '#e3b254', '#7e2822'],
-        ['#121922', '#d4a046', `hsl(${(baseHue + 35) % 360} 48% 36%)`],
-        ['#26201a', '#f0c76e', '#4f3820'],
-      ],
-      democratic: [
-        ['#20588d', '#f2f5f7', `hsl(${baseHue} 54% 42%)`],
-        ['#1b4675', '#e9c362', '#f2f5f7'],
-        ['#286ba6', '#f2f5f7', `hsl(${(baseHue + 40) % 360} 48% 38%)`],
-        ['#1e3f66', '#d8a648', '#eef3f7'],
-      ],
-      nonaligned: [
-        ['#2e6b54', '#f0efe9', `hsl(${baseHue} 36% 36%)`],
-        ['#3a5b63', '#e2c178', '#f2f2eb'],
-        ['#426e4d', '#f2f5f0', `hsl(${(baseHue + 90) % 360} 32% 40%)`],
-        ['#324c48', '#d8a648', '#e8ece9'],
-      ],
-    };
-    const palList = palettes[ideo] || palettes.nonaligned;
-    const [c1, c2, c3] = palList[h1 % palList.length];
-    const layout = (h1 >> 3) % 7;
+    // 1. Draw the actual normal country flag as the dominant base
+    ctx.save();
+    if (ideo === 'nationalist') ctx.filter = 'contrast(1.12) saturate(0.92)';
+    else if (ideo === 'communist') ctx.filter = 'saturate(1.1) contrast(1.06)';
+    else if (ideo === 'nonaligned') ctx.filter = 'saturate(0.84) brightness(0.97)';
+    else ctx.filter = 'saturate(1.05) brightness(1.03)';
+    ctx.drawImage(img, 0, 0, W, H);
+    ctx.restore();
 
-    let bg = '';
-    if (layout === 0) {
-      // horizontal tricolor
-      bg = `<rect width="60" height="40" fill="${c1}"/><rect y="13.3" width="60" height="13.4" fill="${c2}"/><rect y="26.7" width="60" height="13.3" fill="${c3}"/>`;
-    } else if (layout === 1) {
-      // vertical tricolor
-      bg = `<rect width="60" height="40" fill="${c1}"/><rect x="20" width="20" height="40" fill="${c2}"/><rect x="40" width="20" height="40" fill="${c3}"/>`;
-    } else if (layout === 2) {
-      // offset Nordic/martial cross
-      bg = `<rect width="60" height="40" fill="${c1}"/><rect x="17" width="8" height="40" fill="${c3}"/><rect y="16" width="60" height="8" fill="${c3}"/><rect x="19" width="4" height="40" fill="${c2}"/><rect y="18" width="60" height="4" fill="${c2}"/>`;
-    } else if (layout === 3) {
-      // diagonal bend
-      bg = `<rect width="60" height="40" fill="${c1}"/><polygon points="0,40 60,0 60,40" fill="${c3}"/><path d="M-4 42 64 -2" stroke="${c2}" stroke-width="6.5"/>`;
-    } else if (layout === 4) {
-      // striped with canton
-      bg = `<rect width="60" height="40" fill="${c1}"/><rect y="8" width="60" height="8" fill="${c2}"/><rect y="24" width="60" height="8" fill="${c2}"/><rect width="26" height="22" fill="${c3}"/>`;
-    } else if (layout === 5) {
-      // bicolor with central diamond
-      bg = `<rect width="60" height="20" fill="${c1}"/><rect y="20" width="60" height="20" fill="${c3}"/><polygon points="30,6 46,20 30,34 14,20" fill="${c2}"/>`;
-    } else {
-      // hoist chevron + dual field
-      bg = `<rect width="60" height="20" fill="${c1}"/><rect y="20" width="60" height="20" fill="${c3}"/><polygon points="0,0 26,20 0,40" fill="${c2}"/>`;
-    }
-
-    // emblem position depends on layout
-    const ex = layout === 4 ? 13 : layout === 2 ? 21 : layout === 6 ? 10 : 30;
-    const ey = layout === 4 ? 11 : 20;
-    const escale = layout === 4 || layout === 6 ? 0.68 : 0.92;
-    const emblemCol = layout === 5 || layout === 0 || layout === 1 ? c1 : c2;
-    const emblemStroke = layout === 5 ? c3 : '#0e1314';
-
-    let emblem = '';
+    // 2. Subtle ideology glaze + slight trim/stripe variant so it remains clearly the same country flag
+    const variant = h1 % 3;
     if (ideo === 'communist') {
-      const variant = h2 % 2;
-      emblem = variant === 0
-        ? `<path d="M0-7.5 2.2-2.2 7.8-1.8 3.5 1.8 4.9 7.3 0 4.2-4.9 7.3-3.5 1.8-7.8-1.8-2.2-2.2z" fill="${emblemCol}" stroke="${emblemStroke}" stroke-width="0.6"/>`
-        : `<circle r="6.2" fill="none" stroke="${emblemCol}" stroke-width="1.8" stroke-dasharray="2.4 1.5"/><path d="M0-3.8 1.2-0.8 4.4-0.6 1.9 1.4 2.7 4.4 0 2.6-2.7 4.4-1.9 1.4-4.4-0.6-1.2-0.8z" fill="${emblemCol}"/>`;
+      ctx.fillStyle = 'rgba(175, 22, 18, 0.22)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(244, 200, 82, 0.78)';
+      if (variant === 0) {
+        ctx.fillRect(0, 0, W, 3);
+        ctx.fillRect(0, H - 3, W, 3);
+      } else if (variant === 1) {
+        ctx.fillStyle = 'rgba(155, 20, 18, 0.75)';
+        ctx.fillRect(0, 0, 10, H);
+        ctx.fillStyle = 'rgba(244, 200, 82, 0.85)';
+        ctx.fillRect(9, 0, 2, H);
+      } else {
+        ctx.strokeStyle = 'rgba(244, 200, 82, 0.75)';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(2, 2, W - 4, H - 4);
+      }
     } else if (ideo === 'nationalist') {
-      const variant = h2 % 2;
-      emblem = variant === 0
-        ? `<polygon points="0,-8 6.5,0 0,8 -6.5,0" fill="${emblemCol}" stroke="${emblemStroke}" stroke-width="0.7"/><circle r="2.2" fill="${emblemStroke}"/>`
-        : `<path d="M-8-3 0-7 8-3 5 3 0 8-5 3z" fill="${emblemCol}" stroke="${emblemStroke}" stroke-width="0.7"/><path d="M0-4v8M-3.5-0.5h7" stroke="${emblemStroke}" stroke-width="1.2"/>`;
+      ctx.fillStyle = 'rgba(20, 16, 12, 0.22)';
+      ctx.fillRect(0, 0, W, H);
+      if (variant === 0) {
+        ctx.strokeStyle = 'rgba(218, 168, 72, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(1.5, 1.5, W - 3, H - 3);
+      } else if (variant === 1) {
+        ctx.fillStyle = 'rgba(18, 20, 24, 0.75)';
+        ctx.fillRect(0, 0, 11, H);
+        ctx.fillStyle = 'rgba(218, 168, 72, 0.88)';
+        ctx.fillRect(10, 0, 2, H);
+      } else {
+        ctx.fillStyle = 'rgba(18, 20, 24, 0.72)';
+        ctx.fillRect(0, 0, W, 3.5);
+        ctx.fillRect(0, H - 3.5, W, 3.5);
+        ctx.fillStyle = 'rgba(218, 168, 72, 0.82)';
+        ctx.fillRect(0, 3.5, W, 1.2);
+        ctx.fillRect(0, H - 4.7, W, 1.2);
+      }
     } else if (ideo === 'democratic') {
-      const variant = h2 % 2;
-      emblem = variant === 0
-        ? `<circle r="6.4" fill="none" stroke="${emblemCol}" stroke-width="1.8"/><circle r="2.2" fill="${emblemCol}"/>`
-        : `<circle r="6.8" fill="none" stroke="${emblemCol}" stroke-width="1.4" stroke-dasharray="1.6 2.1"/><polygon points="0,-4 1.2,-1.1 4.2,-0.8 1.9,1.2 2.6,4.1 0,2.5 -2.6,4.1 -1.9,1.2 -4.2,-0.8 -1.2,-1.1" fill="${emblemCol}"/>`;
+      ctx.fillStyle = 'rgba(28, 92, 172, 0.16)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(240, 246, 255, 0.72)';
+      if (variant === 0) {
+        ctx.fillRect(0, 0, W, 2.5);
+        ctx.fillRect(0, H - 2.5, W, 2.5);
+      } else if (variant === 1) {
+        ctx.fillStyle = 'rgba(28, 76, 138, 0.72)';
+        ctx.fillRect(0, 0, 9, H);
+        ctx.fillStyle = 'rgba(240, 246, 255, 0.82)';
+        ctx.fillRect(8.5, 0, 1.5, H);
+      } else {
+        ctx.strokeStyle = 'rgba(240, 246, 255, 0.7)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(2, 2, W - 4, H - 4);
+      }
     } else {
-      emblem = `<circle r="6.4" fill="none" stroke="${emblemCol}" stroke-width="1.6"/><path d="M0-7.5 2-2 7.5 0 2 2 0 7.5-2 2-7.5 0-2-2z" fill="${emblemCol}"/>`;
+      ctx.fillStyle = 'rgba(40, 92, 74, 0.17)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = 'rgba(232, 240, 232, 0.68)';
+      ctx.lineWidth = 2;
+      if (variant === 0) ctx.strokeRect(2, 2, W - 4, H - 4);
+      else {
+        ctx.fillStyle = 'rgba(232, 240, 232, 0.68)';
+        ctx.fillRect(0, 0, W, 2.2);
+        ctx.fillRect(0, H - 2.2, W, 2.2);
+      }
     }
 
-    // subtle country-unique pip marks on corner/bars so even colliding hashes stay visually distinct
-    const codeTag = (n && n.cca2) ? n.cca2.toUpperCase() : '';
-    const pip = (h2 % 3 === 1) ? `<circle cx="52" cy="7" r="1.8" fill="${c2}" opacity="0.85"/>` : '';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40" data-code="${codeTag}">${bg}${pip}<g transform="translate(${ex},${ey}) scale(${escale})">${emblem}</g></svg>`;
-    const url = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-    ideoCache.set(key, url);
-    return url;
+    // 3. Small crisp ideology emblem overlaid cleanly on upper hoist or center
+    const ex = (h2 % 2 === 0 && variant !== 1) ? 18 : W * 0.5;
+    const ey = (h2 % 2 === 0 && variant !== 1) ? 16 : H * 0.5;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 3;
+
+    if (ideo === 'communist') {
+      drawStar(ctx, ex, ey, 5, 8.2, 3.6);
+      ctx.fillStyle = '#f5cf5b';
+      ctx.fill();
+      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = '#7a1210';
+      ctx.stroke();
+    } else if (ideo === 'nationalist') {
+      ctx.beginPath();
+      ctx.moveTo(ex, ey - 8.5);
+      ctx.lineTo(ex + 7, ey);
+      ctx.lineTo(ex, ey + 8.5);
+      ctx.lineTo(ex - 7, ey);
+      ctx.closePath();
+      ctx.fillStyle = '#e2b254';
+      ctx.fill();
+      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = '#141619';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ex, ey, 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = '#141619';
+      ctx.fill();
+    } else if (ideo === 'democratic') {
+      ctx.beginPath();
+      ctx.arc(ex, ey, 7.6, 0, Math.PI * 2);
+      ctx.strokeStyle = '#f2f7fc';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      drawStar(ctx, ex, ey, 5, 4.4, 2);
+      ctx.fillStyle = '#f2f7fc';
+      ctx.fill();
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = '#194575';
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(ex, ey, 7.2, 0, Math.PI * 2);
+      ctx.strokeStyle = '#eef4ee';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      drawStar(ctx, ex, ey, 4, 6.2, 2.1);
+      ctx.fillStyle = '#eef4ee';
+      ctx.fill();
+      ctx.lineWidth = 0.8;
+      ctx.strokeStyle = '#1f3f35';
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    try {
+      return canvas.toDataURL('image/png');
+    } catch {
+      return fallbackIdeoSvg(n, ideo);
+    }
+  }
+
+  function countryIdeoFlag(n, ideo) {
+    const key = `${n ? n.id : '0'}:${ideo}`;
+    if (ideoCache.has(key)) return ideoCache.get(key);
+    const baseUrl = n && n.cca2 ? flagUrl(n.cca2, 80) : '';
+    if (!baseUrl || typeof Image === 'undefined' || typeof document === 'undefined') {
+      const fb = fallbackIdeoSvg(n, ideo);
+      ideoCache.set(key, fb);
+      return fb;
+    }
+    if (!ideoPending.has(key)) {
+      ideoPending.add(key);
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        ideoPending.delete(key);
+        ideoCache.set(key, composeFlagVariant(img, n, ideo));
+        scheduleFlagRefresh();
+      };
+      img.onerror = () => {
+        ideoPending.delete(key);
+        ideoCache.set(key, fallbackIdeoSvg(n, ideo));
+        scheduleFlagRefresh();
+      };
+      img.src = baseUrl;
+    }
+    // while loading (~30ms), return the real flag immediately so there is no broken flash
+    return baseUrl;
   }
 
   /** the flag a nation flies right now — real-life flag if at real-life ideology, otherwise country-unique ideology flag */
@@ -343,6 +473,18 @@
     S.pairRel.set(relKey(a, b), val);
     if (a === S.player) S.rel.set(b, val);
     else if (b === S.player) S.rel.set(a, val);
+    const other = a === S.player ? b : b === S.player ? a : null;
+    if (other) {
+      if (val === 'war') {
+        S.passage.delete(other);
+        S.aiPassage.delete(other);
+        clearAlertsFor(other, ['ally', 'passage']);
+      } else if (val === 'ally') {
+        clearAlertsFor(other, ['ally', 'peace', 'war_decl']);
+      } else if (val === 'neutral') {
+        clearAlertsFor(other, ['peace', 'war_decl']);
+      }
+    }
   }
   const atWar = (a, b) => a !== b && getRel(a, b) === 'war';
   const relOf = (cid) => (cid === S.player ? 'own' : getRel(S.player, cid));
@@ -1793,12 +1935,39 @@
     return out;
   }
 
-  function pathLength(path) {
-    let len = 0;
-    for (let i = 1; i < path.length; i++) {
-      len += dist(path[i - 1][0], path[i - 1][1], path[i][0], path[i][1]);
+  function segMapLen(a, b) {
+    if (S.projection) {
+      const pA = llXY(a[0], a[1]);
+      const pB = llXY(b[0], b[1]);
+      return Math.hypot(pB[0] - pA[0], pB[1] - pA[1]);
     }
-    return len;
+    return dist(a[0], a[1], b[0], b[1]);
+  }
+
+  function buildMoveState(path, goal, speed, now = performance.now()) {
+    const cum = [0];
+    let total = 0;
+    for (let i = 1; i < path.length; i++) {
+      total += segMapLen(path[i - 1], path[i]);
+      cum.push(total);
+    }
+    const dur = Math.max(40, (total / speed) * 1000);
+    return { path, cum, total, goal, start: now, dur, lastRepath: now };
+  }
+
+  function pointAlongPath(ms, t) {
+    const path = ms.path;
+    if (!path || path.length === 0) return [0, 0];
+    if (path.length === 1 || ms.total <= 1e-9 || t <= 0) return path[0];
+    if (t >= 1) return path[path.length - 1];
+    const target = t * ms.total;
+    const cum = ms.cum;
+    let i = 0;
+    while (i < cum.length - 2 && cum[i + 1] < target) i++;
+    const seg = cum[i + 1] - cum[i];
+    const f = seg > 1e-9 ? (target - cum[i]) / seg : 0;
+    const p0 = path[i], p1 = path[i + 1];
+    return [p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f];
   }
 
   /* ---------------- movement & simultaneous animation loop ---------------- */
@@ -1821,11 +1990,9 @@
       armiesMoved = true;
       const ms = a.moveState;
       const t = clamp((now - ms.start) / ms.dur, 0, 1);
-      const idx = t * (ms.path.length - 1);
-      const i = Math.floor(idx), f = idx - i;
-      const p0 = ms.path[i], p1 = ms.path[Math.min(i + 1, ms.path.length - 1)];
-      a.lon = p0[0] + (p1[0] - p0[0]) * f;
-      a.lat = p0[1] + (p1[1] - p0[1]) * f;
+      const pos = pointAlongPath(ms, t);
+      a.lon = pos[0];
+      a.lat = pos[1];
 
       // intercept moving target army if close enough
       if (a.targetArmyId) {
@@ -1842,10 +2009,7 @@
           ms.lastRepath = now;
           const np = findPath([a.lon, a.lat], [tgt.lon, tgt.lat]);
           if (np && np.length >= 2) {
-            ms.path = np;
-            ms.goal = [tgt.lon, tgt.lat];
-            ms.start = now;
-            ms.dur = Math.max(200, (pathLength(np) / CONFIG.marchSpeed) * 1000);
+            Object.assign(ms, buildMoveState(np, [tgt.lon, tgt.lat], CONFIG.marchSpeed, now));
           }
         }
       }
@@ -1864,11 +2028,9 @@
       shipsMoved = true;
       const ms = sh.moveState;
       const t = clamp((now - ms.start) / ms.dur, 0, 1);
-      const idx = t * (ms.path.length - 1);
-      const i = Math.floor(idx), f = idx - i;
-      const p0 = ms.path[i], p1 = ms.path[Math.min(i + 1, ms.path.length - 1)];
-      sh.lon = p0[0] + (p1[0] - p0[0]) * f;
-      sh.lat = p0[1] + (p1[1] - p0[1]) * f;
+      const pos = pointAlongPath(ms, t);
+      sh.lon = pos[0];
+      sh.lat = pos[1];
 
       if (sh.targetShipId) {
         const tgt = S.ships.find((x) => x.id === sh.targetShipId);
@@ -1883,10 +2045,7 @@
           ms.lastRepath = now;
           const np = findSeaPath([sh.lon, sh.lat], [tgt.lon, tgt.lat]);
           if (np && np.length >= 2) {
-            ms.path = np;
-            ms.goal = [tgt.lon, tgt.lat];
-            ms.start = now;
-            ms.dur = Math.max(200, (pathLength(np) / CONFIG.shipSpeed) * 1000);
+            Object.assign(ms, buildMoveState(np, [tgt.lon, tgt.lat], CONFIG.shipSpeed, now));
           }
         }
       }
@@ -1979,7 +2138,7 @@
       pushLog(`${n.name}: war declared`, 'war');
       toast(`You are at war with ${n.name}`, 'warn');
       closeModal();
-      renderHUD(); renderArmies(); renderShips(); renderRail();
+      renderHUD(); renderAssets(); renderRail();
       onDeclare();
     });
   }
@@ -1990,12 +2149,11 @@
       if (a.cid === S.player) toast('No land route to that spot', 'warn');
       return false;
     }
-    const dur = Math.max(260, (pathLength(path) / CONFIG.marchSpeed) * 1000);
     a.from = [a.lon, a.lat];
     a.moving = true;
     a.battling = false;
     a.battleWith = null;
-    a.moveState = { path, goal: [lon, lat], start: performance.now(), dur, lastRepath: performance.now() };
+    a.moveState = buildMoveState(path, [lon, lat], CONFIG.marchSpeed);
     provCache.delete(a);
     ensureAnimLoop();
     if (S.railMode === 'army') renderRail();
@@ -2008,11 +2166,10 @@
       if (sh.cid === S.player) toast('No sea route to that spot', 'warn');
       return false;
     }
-    const dur = Math.max(260, (pathLength(path) / CONFIG.shipSpeed) * 1000);
     sh.moving = true;
     sh.battling = false;
     sh.battleWith = null;
-    sh.moveState = { path, goal: [lon, lat], start: performance.now(), dur, lastRepath: performance.now() };
+    sh.moveState = buildMoveState(path, [lon, lat], CONFIG.shipSpeed);
     ensureAnimLoop();
     if (S.railMode === 'ship') renderRail();
     return true;
@@ -2191,6 +2348,9 @@
       pushLog(`Your army crosses ${p.name} with permission`, 'turn');
       return;
     }
+    if (a.cid !== S.player && p.owner === S.player && S.aiPassage.has(a.cid)) {
+      return;
+    }
     // neutral ground and no permission: turn the column around
     const ownerName = nation(p.owner) ? nation(p.owner).name : 'The owner';
     if (a.cid === S.player) {
@@ -2285,6 +2445,12 @@
     if (loserId === S.player) {
       pushLog(`Your last territory has fallen to ${winner.name}`, 'war');
       toast('Your nation has been conquered — you can still watch the world', 'warn');
+      pushAlert({
+        cid: winnerId, kind: 'war', reqType: 'defeat', eyebrow: 'Defeat',
+        title: `${winner.name} conquered your nation`,
+        body: 'All your territory has fallen. You can keep watching the world.',
+        actions: [{ label: 'Dismiss', cls: 'btn-ghost', dismiss: true }],
+      });
       paint(); renderHUD(); renderRail();
       return;
     }
@@ -2310,11 +2476,18 @@
     for (const n of S.nations.values()) {
       if (getRel(loserId, n.id) === 'war') setRel(loserId, n.id, 'neutral');
     }
+    clearAlertsFor(loserId);
 
     recomputeNeighbours();
     if (winnerId === S.player) {
       pushLog(`${loser.name} capitulates — ${taken ? `${taken} territories and ` : ''}all its land is yours`, 'gain');
       toast(`${loser.name} capitulates — every territory is yours`, 'ok');
+      pushAlert({
+        cid: loserId, kind: 'good', reqType: 'capitulation', eyebrow: 'Victory',
+        title: `${loser.name} capitulated`,
+        body: `${taken ? `${taken} territories and all` : 'All'} remaining land is now yours.`,
+        actions: [{ label: 'Dismiss', cls: 'btn-ghost', dismiss: true }],
+      });
     } else {
       pushLog(`${loser.name} capitulates to ${winner.name}`, 'turn');
     }
@@ -2614,6 +2787,15 @@
         const names = walkouts.map((id) => nation(id).name);
         pushLog(`${names.join(', ')} ${names.length > 1 ? 'end' : 'ends'} the alliance`, 'war');
         toast(`Alliance ended: ${names.join(', ')}`, 'warn');
+        for (const id of walkouts) {
+          const wn = nation(id);
+          pushAlert({
+            cid: id, kind: 'war', reqType: 'ally_break', eyebrow: 'Alliance ended',
+            title: `${wn.name} ended your alliance`,
+            body: `They oppose your new ${IDEOLOGIES[ideo].label.toLowerCase()} government.`,
+            actions: [{ label: 'Inspect', cls: 'btn-ghost', onClick: () => openNationRail(id) }, { label: 'Dismiss', cls: 'btn-ghost', dismiss: true }],
+          });
+        }
       }
     } else if (S.neighbours.has(cid) || getRel(S.player, cid) === 'war' || getRel(S.player, cid) === 'ally') {
       pushLog(`${n.baseName} becomes ${n.name} (${IDEOLOGIES[ideo].label})`, 'diplo');
@@ -3023,7 +3205,7 @@
     for (const key of IDEO_ORDER) {
       const count = [...S.nations.values()].filter((x) => x.ideo === key).length;
       const row = el('div', `ideo-tally-row${n.ideo === key ? ' on' : ''}`);
-      row.innerHTML = `<span class="if" style="background-image:url('${countryIdeoFlag(n, key)}')"></span>
+      row.innerHTML = `<span class="if" style="background-image:url('${nationFlagUrlForIdeo(n, key, 80)}')"></span>
         <span class="tn">${IDEOLOGIES[key].label}</span><span class="tv">${count}</span>`;
       tally.appendChild(row);
     }
@@ -3136,6 +3318,83 @@
     $('#toasts').appendChild(t);
     setTimeout(() => t.classList.add('out'), 2400);
     setTimeout(() => t.remove(), 3000);
+  }
+  function clearAlertsFor(cid, reqTypes = null) {
+    const before = S.alerts.length;
+    S.alerts = S.alerts.filter((al) => {
+      if (al.cid !== cid) return true;
+      if (reqTypes && reqTypes.length) return !reqTypes.includes(al.reqType);
+      return false;
+    });
+    if (S.alerts.length !== before) renderAlerts();
+  }
+  function dismissAlert(id) {
+    const before = S.alerts.length;
+    S.alerts = S.alerts.filter((al) => al.id !== id);
+    if (S.alerts.length !== before) renderAlerts();
+  }
+  function pushAlert({ cid, kind = 'info', reqType = null, eyebrow = 'Notice', title, body = '', actions = [] }) {
+    if (S.phase !== 'play') return null;
+    if (reqType && S.alerts.some((al) => al.cid === cid && al.reqType === reqType)) return null;
+    const alert = {
+      id: `al${S.seq++}`,
+      cid: cid || null,
+      kind,
+      reqType,
+      eyebrow,
+      title,
+      body,
+      actions,
+    };
+    S.alerts.push(alert);
+    while (S.alerts.length > 6) S.alerts.shift();
+    renderAlerts();
+    return alert.id;
+  }
+  function renderAlerts() {
+    const host = $('#alerts');
+    if (!host) return;
+    host.textContent = '';
+    if (S.phase !== 'play') return;
+    for (const al of S.alerts) {
+      const n = al.cid ? nation(al.cid) : null;
+      const card = el('div', `alert-card ${al.kind || ''}`);
+      const head = el('div', 'alert-head');
+      if (n) {
+        const fw = el('div', 'flag-wrap small');
+        const img = document.createElement('img');
+        img.src = nationFlagUrl(n, 80);
+        img.alt = '';
+        img.addEventListener('error', () => { img.hidden = true; });
+        fw.appendChild(img);
+        head.appendChild(fw);
+      }
+      const meta = el('div', 'alert-meta');
+      meta.appendChild(el('p', 'alert-eyebrow', al.eyebrow));
+      meta.appendChild(el('p', 'alert-title', al.title));
+      if (al.body) meta.appendChild(el('p', 'alert-body', al.body));
+      const x = el('button', 'alert-close', '×');
+      x.type = 'button';
+      x.title = 'Dismiss';
+      x.addEventListener('click', () => dismissAlert(al.id));
+      head.append(meta, x);
+      card.appendChild(head);
+
+      if (al.actions && al.actions.length) {
+        const row = el('div', 'alert-actions');
+        for (const act of al.actions) {
+          const b = el('button', `btn ${act.cls || 'btn-ghost'}`, act.label);
+          b.type = 'button';
+          b.addEventListener('click', () => {
+            if (typeof act.onClick === 'function') act.onClick(al);
+            if (act.dismiss || act.closeOnAct !== false) dismissAlert(al.id);
+          });
+          row.appendChild(b);
+        }
+        card.appendChild(row);
+      }
+      host.appendChild(card);
+    }
   }
   function openModal(card) {
     $('#modal').hidden = false;
@@ -3310,13 +3569,124 @@
             setRel(cid, tgtId, 'war');
             if (tgtId === S.player) {
               pushLog(`${n.name} declares war on you!`, 'war');
-              toast(`${n.name} declared war on you!`, 'warn');
+              pushAlert({
+                cid,
+                kind: 'war',
+                reqType: 'war_decl',
+                eyebrow: 'War declared',
+                title: `${n.name} declared war on you!`,
+                body: `${n.name} is mobilizing forces against your territory.`,
+                actions: [
+                  { label: 'Inspect', cls: 'btn-danger', onClick: () => openNationRail(cid), closeOnAct: false },
+                  { label: 'Dismiss', cls: 'btn-ghost', dismiss: true },
+                ],
+              });
               renderAssets();
               renderHUD(); renderRail();
             } else {
               pushLog(`${n.name} declares war on ${nation(tgtId).name}`, 'war');
             }
           }
+        }
+      }
+    }
+
+    // 7b. Incoming AI diplomatic requests to player (peace offers, alliance & passage requests)
+    if (nowSec >= S.nextReqAt && nowSec >= ai.reqCooldown && S.alerts.length < 4 && ownedBy(cid) > 0) {
+      const pRel = getRel(cid, S.player);
+      const isNb = S.neighbours.has(cid);
+      const aff = ideoAffinity(n.ideo, playerIdeo());
+      if (pRel === 'war' && (homeLeft(cid).share < 0.72 || infOf(cid) * 1.4 < Math.max(10, infOf(S.player)))) {
+        if (Math.random() < 0.28) {
+          const trib = ai.res >= 120 ? 100 : 0;
+          ai.reqCooldown = nowSec + 110 + Math.random() * 90;
+          S.nextReqAt = nowSec + 35;
+          pushAlert({
+            cid,
+            kind: 'req',
+            reqType: 'peace',
+            eyebrow: 'Peace offer',
+            title: `${n.name} asks for peace`,
+            body: trib ? `You keep occupied land, plus ${trib} resources tribute.` : 'White peace — fighting stops and you keep occupied land.',
+            actions: [
+              {
+                label: 'Accept peace',
+                cls: 'btn-primary',
+                onClick: () => {
+                  if (getRel(S.player, cid) !== 'war') return;
+                  if (trib && ai.res >= trib) { ai.res -= trib; S.res += trib; }
+                  endWar(cid, true);
+                },
+              },
+              {
+                label: 'Reject',
+                cls: 'btn-ghost',
+                onClick: () => { pushLog(`Rejected peace offer from ${n.name}`, 'turn'); },
+              },
+            ],
+          });
+        }
+      } else if (pRel === 'neutral' && nowSec > 75 && (isNb || aff > 0)) {
+        const allyOdds = aff >= 0.25 ? 0.055 : aff >= 0 && isNb ? 0.028 : 0;
+        if (allyOdds > 0 && Math.random() < allyOdds) {
+          ai.reqCooldown = nowSec + 150 + Math.random() * 140;
+          S.nextReqAt = nowSec + 45;
+          pushAlert({
+            cid,
+            kind: 'req',
+            reqType: 'ally',
+            eyebrow: 'Alliance request',
+            title: `${n.name} proposes an alliance`,
+            body: `${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label} government seeks mutual defense and open borders.`,
+            actions: [
+              {
+                label: 'Accept',
+                cls: 'btn-primary',
+                onClick: () => {
+                  if (ownedBy(cid) === 0 || getRel(S.player, cid) === 'war') return;
+                  setRel(S.player, cid, 'ally');
+                  S.passage.add(cid);
+                  S.aiPassage.add(cid);
+                  pushLog(`Alliance formed with ${n.name}`, 'gain');
+                  toast(`${n.name} is now your ally`, 'ok');
+                  renderHUD(); renderRail();
+                },
+              },
+              {
+                label: 'Decline',
+                cls: 'btn-ghost',
+                onClick: () => { pushLog(`Declined alliance with ${n.name}`, 'turn'); },
+              },
+            ],
+          });
+        } else if (isNb && nowSec > 50 && !S.aiPassage.has(cid) && Math.random() < 0.035) {
+          ai.reqCooldown = nowSec + 130 + Math.random() * 130;
+          S.nextReqAt = nowSec + 45;
+          pushAlert({
+            cid,
+            kind: 'req',
+            reqType: 'passage',
+            eyebrow: 'Border request',
+            title: `${n.name} asks for military passage`,
+            body: 'Grant mutual permission for troops to cross each other’s borders.',
+            actions: [
+              {
+                label: 'Grant',
+                cls: 'btn-primary',
+                onClick: () => {
+                  S.aiPassage.add(cid);
+                  S.passage.add(cid);
+                  pushLog(`Mutual passage granted with ${n.name}`, 'gain');
+                  toast(`Passage granted to ${n.name}`, 'ok');
+                },
+              },
+              {
+                label: 'Refuse',
+                cls: 'btn-ghost',
+                onClick: () => { pushLog(`Refused passage for ${n.name}`, 'turn'); },
+              },
+            ],
+          });
         }
       }
     }
@@ -3475,6 +3845,9 @@
     S.rel = new Map();
     S.pairRel = new Map();
     S.passage = new Set();
+    S.aiPassage = new Set();
+    S.alerts = [];
+    S.nextReqAt = 45;
     S.ai = new Map();
     armyNodes.clear();
     shipNodes.clear();
@@ -3492,6 +3865,7 @@
           nextThink: 14 + Math.random() * 46,
           warCooldown: 0,
           ideoCooldown: 45 + Math.random() * 130,
+          reqCooldown: 35 + Math.random() * 90,
         });
       }
     }
@@ -3513,7 +3887,7 @@
     document.body.classList.remove('setup-open');
     pushLog(`You take command of ${nation(S.player).name}`, 'turn');
     pushLog('No factories are running — build one to start earning resources', 'turn');
-    paint(); renderHUD(); renderRail();
+    paint(); renderHUD(); renderRail(); renderAlerts();
     setHint('Build a factory for resources, then a city to raise troops', false);
   }
 
@@ -3600,6 +3974,7 @@
         orderShipToLand, renderHUD, paint, selectArmy, selectShip, selectProvince, openNationRail, homeRail,
         selfRail, setIdeology, openTreaty, startGive, giveProvince, capitulate, homeLeft, claimProvince,
         resolveBattles, spawnInfantry, spawnShip, armyProv, renderRail, rebuildBorders,
+        pushAlert, dismissAlert, renderAlerts,
       };
     }
   }
