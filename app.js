@@ -3837,6 +3837,7 @@
 
     if (sunkShips.size) {
       if (S.selShip && sunkShips.has(S.selShip)) { S.selShip = null; S.railMode = 'home'; }
+      if (S.multiplayer && S.isHost) for (const id of sunkShips) S.hostDeadEntities.add(id);
       S.ships = S.ships.filter((s) => !sunkShips.has(s.id));
       renderHUD(); renderRail();
     }
