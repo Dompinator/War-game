@@ -5689,7 +5689,15 @@
       <div><dt>Capital</dt><dd>${esc(n.capital || '—')}</dd></div>
       <div><dt>Neighbours</dt><dd>${(S.countryNb.get(cid) || new Set()).size}</dd></div>
       <div><dt>Government</dt><dd>${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label}</dd></div>`;
-    $('#startGame').disabled = false;
+    $('#startGame').disabled = S.multiplayer ? true : false;
+    if (S.multiplayer && roomChannel) {
+      roomChannel.track({ id: S.myId, host: !!S.isHost, name: n.name, cid: cid });
+      roomChannel.send({
+        type: 'broadcast',
+        event: 'claim',
+        payload: { id: S.myId, nation: n.name, cid },
+      });
+    }
     renderCountryList($('#countrySearch').value);
     paint();
   }
@@ -5798,11 +5806,17 @@
       .on('presence', { event: 'sync' }, () => {
         const state = roomChannel.presenceState();
         const players = Object.values(state).flat();
-        console.log('Players in room:', players);
+        updateLobby(players);
       })
       .on('broadcast', { event: 'claim' }, ({ payload }) => {
         if (payload.id !== S.myId) {
-          pushLog(`${payload.name || 'A player'} claimed ${payload.nation}`, 'turn');
+          pushLog(`${payload.nation} claimed by another player`, 'turn');
+        }
+        // Refresh presence will update lobby
+      })
+      .on('broadcast', { event: 'start' }, ({ payload }) => {
+        if (payload && payload.assignments) {
+          startMultiplayerGame(payload.assignments);
         }
       })
       .on('broadcast', { event: 'command' }, ({ payload }) => {
@@ -5817,14 +5831,122 @@
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
-          await roomChannel.track({ id: S.myId, host: isHost, name: 'Player' });
+          await roomChannel.track({ id: S.myId, host: isHost, name: 'Choosing…' });
           document.body.classList.remove('menu-open');
           $('#multiMenu').hidden = true;
           $('#setup').hidden = false;
           document.body.classList.add('setup-open');
-          setHint(isHost ? `Room ${code} created — share the code. Pick a nation.` : `Joined room ${code}. Pick a nation.`, true);
+          $('#lobbyInfo').hidden = false;
+          $('#startGame').hidden = true; // hide normal start in multi
+          setHint(isHost ? `Room ${code} created — share the code. Pick a nation, then START.` : `Joined room ${code}. Pick a nation and wait for host to start.`, true);
         }
       });
+  }
+
+  function updateLobby(players) {
+    const el = $('#lobbyPlayers');
+    if (!el) return;
+    el.innerHTML = players.map(p => {
+      const claim = p.cid ? ` → ${p.name || p.cid}` : ' (choosing)';
+      return `<div>${p.host ? '★ ' : ''}${p.id.slice(0,4)}…${claim}</div>`;
+    }).join('');
+    const hostBtn = $('#hostStartBtn');
+    if (hostBtn && S.isHost) {
+      const claimed = players.filter(p => p.cid).length;
+      hostBtn.disabled = claimed < 1;
+      hostBtn.textContent = claimed >= 1 ? `START GAME (${claimed} players ready)` : 'Waiting for players…';
+    }
+  }
+
+  function startMultiplayerGame(assignments) {
+    // assignments: { playerId: nationCid }
+    const myCid = assignments[S.myId];
+    if (!myCid) {
+      alert('You did not claim a nation in time.');
+      return;
+    }
+    S.pick = myCid;
+    S.player = myCid;
+    S.phase = 'play';
+
+    // Initialize AI for all nations not claimed by any player
+    const claimedCids = new Set(Object.values(assignments));
+    S.ai = new Map();
+    for (const n of S.nations.values()) {
+      S.rel.set(n.id, 'neutral');
+      if (!claimedCids.has(n.id)) {
+        S.ai.set(n.id, {
+          res: CONFIG.startRes,
+          pp: CONFIG.startPP,
+          rp: 0,
+          ppAcc: 0,
+          rpAcc: 0,
+          research6: false,
+          research: { freedom: true, factory6: false, uni6: false, docks: false, airbase: false, fighter: false, nuke: false },
+          nextThink: 14 + Math.random() * 46,
+          warCooldown: 0,
+          allyCooldown: 45 + Math.random() * 90,
+          ideoCooldown: 45 + Math.random() * 130,
+          reqCooldown: 35 + Math.random() * 90,
+        });
+      }
+    }
+    S.rel.set(S.player, 'ally');
+
+    // Rest of normal start (reset units, etc.)
+    S.res = CONFIG.startRes;
+    S.rp = 0;
+    S.pp = CONFIG.startPP;
+    S.productivity = 100;
+    S.politicalChoices = drawPoliticalChoices(3);
+    S.choicesRefreshAt = CONFIG.choicesEvery;
+    S.nextRebelCheck = 25;
+    S.research6 = false;
+    S.research = { freedom: true, factory6: false, uni6: false, docks: false, airbase: false, fighter: false, nuke: false };
+    S.startedAt = Date.now();
+    S.ppAcc = 0;
+    S.rpAcc = 0;
+    S.cities = [];
+    S.factories = [];
+    S.universities = [];
+    S.docks = [];
+    S.airbases = [];
+    S.armies = [];
+    S.ships = [];
+    S.planes = [];
+    S.nukes = [];
+    S.missiles = [];
+    S.blasts = [];
+    S.pairRel = new Map();
+    S.passage = new Set();
+    S.aiPassage = new Set();
+    S.alerts = [];
+    S.nextReqAt = 45;
+    armyNodes.clear();
+    shipNodes.clear();
+    planeNodes.clear();
+
+    S.selArmy = null;
+    S.selShip = null;
+    S.selPlane = null;
+    S.selProv = null;
+    S.selNation = null;
+    S.giveTo = null;
+    S.buildKind = null;
+    S.nukeMode = false;
+    document.body.classList.remove('giving', 'nuke-mode');
+    S.railMode = 'home';
+    provSel.setAttribute('d', '');
+    for (const p of S.provs) { p.owner = p.cid; p.annexed = false; p.takenFrom = null; }
+    for (const p of S.provs) if (p.owner === S.player) resolveBorderRegion(p);
+    recomputeNeighbours();
+
+    $('#setup').classList.add('hidden');
+    document.body.classList.remove('setup-open');
+    pushLog(`Multiplayer started — you control ${nation(S.player).name}`, 'turn');
+    pushLog('Unclaimed nations are controlled by AI', 'turn');
+    paint(); renderHUD(); renderRail(); renderAlerts();
+    setHint('Build a factory for resources, then a city to raise troops', false);
   }
 
   function sendCommand(cmd) {
@@ -5890,6 +6012,8 @@
       document.body.classList.remove('menu-open');
       $('#mainMenu').hidden = true;
       $('#setup').hidden = false;
+      $('#lobbyInfo').hidden = true;
+      $('#startGame').hidden = false;
       document.body.classList.add('setup-open');
       setHint('Pick a nation to begin — click the map or the list', true);
     });
@@ -5927,6 +6051,23 @@
       selectNation(pool[Math.floor(Math.random() * pool.length)].id);
     });
     $('#startGame').addEventListener('click', startGame);
+    $('#hostStartBtn')?.addEventListener('click', () => {
+      if (!S.isHost || !roomChannel) return;
+      const state = roomChannel.presenceState();
+      const players = Object.values(state).flat();
+      const assignments = {};
+      for (const p of players) {
+        if (p.cid) assignments[p.id] = p.cid;
+      }
+      if (Object.keys(assignments).length < 1) return;
+      roomChannel.send({
+        type: 'broadcast',
+        event: 'start',
+        payload: { assignments },
+      });
+      // Host also starts locally
+      startMultiplayerGame(assignments);
+    });
     $('#buildBtn').addEventListener('click', openBuild);
     $('#researchBtn')?.addEventListener('click', openResearchTree);
     $('#nukeBtn')?.addEventListener('click', toggleNukeMode);
