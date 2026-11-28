@@ -1533,13 +1533,14 @@ body.nuke-mode #provinces path.prov {
 .main-menu, .multi-menu {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 200;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(5, 12, 13, 0.92);
-  backdrop-filter: blur(4px);
+  background: #050c0d;
+  backdrop-filter: none;
 }
+.main-menu[hidden], .multi-menu[hidden] { display: none !important; }
 .menu-card {
   background: var(--panel);
   border: 1px solid var(--line-strong);
@@ -1561,3 +1562,9 @@ body.nuke-mode #provinces path.prov {
   margin-top: var(--space-6);
 }
 .menu-buttons .btn { width: 100%; }
+
+body.menu-open .stage,
+body.menu-open .hud,
+body.menu-open .setup {
+  visibility: hidden;
+}

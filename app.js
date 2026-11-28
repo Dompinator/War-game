@@ -5809,6 +5809,7 @@
         if (status === 'SUBSCRIBED') {
           await roomChannel.track({ id: S.myId, host: isHost, name: 'Player' });
           // Proceed to nation select
+          document.body.classList.remove('menu-open');
           $('#multiMenu').hidden = true;
           $('#setup').hidden = false;
           document.body.classList.add('setup-open');
@@ -5821,16 +5822,19 @@
   function boot() {
     initData();
     initMap();
-    // Main menu first — do not auto-open setup
+    // Main menu first — fully cover the screen
+    document.body.classList.add('menu-open');
     document.body.classList.remove('setup-open');
     $('#setup').hidden = true;
     $('#mainMenu').hidden = false;
+    $('#multiMenu').hidden = true;
     renderCountryList('');
     paint();
     renderHUD();
 
     // Menu handlers
     $('#btnSingle').addEventListener('click', () => {
+      document.body.classList.remove('menu-open');
       $('#mainMenu').hidden = true;
       $('#setup').hidden = false;
       document.body.classList.add('setup-open');
