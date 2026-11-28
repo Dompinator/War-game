@@ -236,9 +236,11 @@
     if (S.player) {
       S.res = Number(state.resources?.[S.player]) || 0;
       S.rp = Number(state.research?.[S.player]) || 0;
+      S.pp = Number(state.politicalPower?.[S.player]) || CONFIG.startPP;
+      S.productivity = Number(state.productivity?.[S.player]) || 100;
+      S.research = state.researchUnlocked?.[S.player] || { freedom:true, factory6:false, uni6:false, docks:false, airbase:false, fighter:false, nuke:false };
+      S.research6 = !!S.research.factory6;
     }
-    S.pp = CONFIG.startPP;
-    S.productivity = 100;
     S.startedAt = Date.now() - (Number(state.tick) || 0) * 1000;
     S.phase = "play";
     paint(); rebuildBorders(); recomputeNeighbours(); renderAssets();
@@ -678,6 +680,12 @@
     if (S.rp < node.cost) {
       toast(`${node.name} requires ${node.cost} RP`, 'warn');
       return false;
+    }
+    if (S.multiplayer) {
+      mpRequest("command", { type: "research", payload: { id } })
+        .then(() => { mpLastVersion = -1; pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
+      return true;
     }
     S.rp -= node.cost;
     S.research[id] = true;
