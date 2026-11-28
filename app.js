@@ -5961,10 +5961,50 @@
     });
   }
 
+  function serializeSyncEntities(items) {
+    const now = performance.now();
+    return items.map((source) => {
+      const item = JSON.parse(JSON.stringify(source));
+      if (item.moveState && Number.isFinite(item.moveState.start)) {
+        item.moveState.syncProgress = clamp((now - item.moveState.start) / Math.max(1, item.moveState.dur || 1), 0, 1);
+        delete item.moveState.start;
+        delete item.moveState.lastRepath;
+      }
+      if (Number.isFinite(item.start) && Number.isFinite(item.dur)) {
+        item.syncProgress = clamp((now - item.start) / Math.max(1, item.dur), 0, 1);
+        delete item.start;
+      } else if (Number.isFinite(item.start) && item.cid != null) {
+        item.syncAge = Math.max(0, now - item.start);
+        delete item.start;
+      }
+      return item;
+    });
+  }
+
+  function hydrateSyncEntities(items) {
+    const now = performance.now();
+    return items.map((source) => {
+      const item = source;
+      if (item.moveState && Number.isFinite(item.moveState.syncProgress)) {
+        item.moveState.start = now - item.moveState.syncProgress * Math.max(1, item.moveState.dur || 1);
+        item.moveState.lastRepath = now;
+        delete item.moveState.syncProgress;
+      }
+      if (Number.isFinite(item.syncProgress) && Number.isFinite(item.dur)) {
+        item.start = now - item.syncProgress * Math.max(1, item.dur);
+        delete item.syncProgress;
+      } else if (Number.isFinite(item.syncAge)) {
+        item.start = now - item.syncAge;
+        delete item.syncAge;
+      }
+      return item;
+    });
+  }
+
   function playerSyncSnapshot() {
     if (!S.player || S.phase !== 'play') return null;
     const cid = S.player;
-    const own = (items) => items.filter((item) => item && item.cid === cid);
+    const own = (items) => serializeSyncEntities(items.filter((item) => item && item.cid === cid));
     const nationData = nation(cid);
     return {
       id: S.myId,
@@ -6021,7 +6061,7 @@
     for (const [key, value] of payload.pairRel || []) S.pairRel.set(key, value);
     for (const [name, incoming] of Object.entries(payload.entities)) {
       if (!Array.isArray(S[name]) || !Array.isArray(incoming)) continue;
-      S[name] = S[name].filter((item) => item.cid !== cid).concat(incoming);
+      S[name] = S[name].filter((item) => item.cid !== cid).concat(hydrateSyncEntities(incoming));
     }
     S.seq = Math.max(S.seq || 1, Number(payload.seq) || 1);
     paint();
@@ -6063,7 +6103,7 @@
       }
     }
     for (const name of ['cities','factories','universities','docks','airbases','armies','ships','planes','nukes','missiles','blasts']) {
-      if (Array.isArray(world[name])) S[name] = world[name];
+      if (Array.isArray(world[name])) S[name] = hydrateSyncEntities(world[name]);
     }
     if (Array.isArray(world.pairRel)) S.pairRel = new Map(world.pairRel);
     if (Array.isArray(world.ai)) S.ai = new Map(world.ai);
@@ -6098,9 +6138,12 @@
         world: {
           provinces: S.provs.map((p) => ({ pid: p.pid, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
           nations: [...S.nations.values()].map(nationData),
-          cities: S.cities, factories: S.factories, universities: S.universities,
-          docks: S.docks, airbases: S.airbases, armies: S.armies, ships: S.ships,
-          planes: S.planes, nukes: S.nukes, missiles: S.missiles, blasts: S.blasts,
+          cities: serializeSyncEntities(S.cities), factories: serializeSyncEntities(S.factories),
+          universities: serializeSyncEntities(S.universities), docks: serializeSyncEntities(S.docks),
+          airbases: serializeSyncEntities(S.airbases), armies: serializeSyncEntities(S.armies),
+          ships: serializeSyncEntities(S.ships), planes: serializeSyncEntities(S.planes),
+          nukes: serializeSyncEntities(S.nukes), missiles: serializeSyncEntities(S.missiles),
+          blasts: serializeSyncEntities(S.blasts),
           pairRel: [...S.pairRel], ai: [...S.ai], passage: [...S.passage],
           aiPassage: [...S.aiPassage], remotePlayers: S.remotePlayers || {}, seq: S.seq,
         },
