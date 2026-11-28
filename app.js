@@ -20,17 +20,45 @@
     levelMax: 5,
     rate: [2, 3, 4, 5, 10, 16], // resources per 10 seconds, by factory level - 1
     upCost: { 2: 8, 3: 16, 4: 32, 5: 64, 6: 128 },
-    lvl6RP: 38,
+    lvl6RP: 22,
+    uniLvl6RP: 26,
+    docksRP: 18,
+    airbaseRP: 32,
+    fighterRP: 58,
+    nukeRP: 78,
+    uniCost: 60,
+    uniUpCost: { 2: 14, 3: 28, 4: 50, 5: 85, 6: 135 },
+    uniRate: [1, 2, 4, 5, 6, 8], // RP per 30 seconds, by level 1..6
+    uniEvery: 30,
+    airbaseCost: 90,
+    jetCost: 30,
+    fighterCost: 60,
+    nukeCost: 90,
+    jetHP: 10,
+    fighterHP: 24,
     ppEvery: 10, // seconds per political power
-    rpEvery: 20, // seconds per research point
+    rpEvery: 20,
     marchSpeed: 1.8, // constant visual map speed (SVG units/sec) for armies — never scaled by distance
     shipSpeed: 0.95, // constant visual map speed (SVG units/sec) for ships — never scaled by distance
+    jetSpeed: 6.2, // aircraft fly much faster than troops and cross water freely
+    fighterSpeed: 7.8,
+    nukeSpeed: 9.2,
     battleDmg: 0.24, // share of strength traded per second of battle
     recruit: 1,
     recruitCost: 5,
     choicesEvery: 180, // 3 minutes per refresh of 3 Political Choices
     warProdPenalty: 20, // -20% productivity when declaring war
   };
+
+  const RESEARCH_TREE = [
+    { id: 'freedom', name: 'Freedom', cost: 0, req: null, x: 42, y: 50, desc: 'Starting liberty — allows cities, factories, universities & basic Jets once bases are built.' },
+    { id: 'factory6', name: 'Factory Level 6', cost: 22, req: 'freedom', x: 64, y: 20, desc: 'Unlocks Factory Level 6 upgrade (16 res / 10s).' },
+    { id: 'uni6', name: 'University Level 6', cost: 26, req: 'freedom', x: 86, y: 20, desc: 'Unlocks University Level 6 upgrade (8 RP / 30s).' },
+    { id: 'docks', name: 'Docks', cost: 18, req: 'freedom', x: 18, y: 78, desc: 'Unlocks coastal Docks and Navy ships.' },
+    { id: 'airbase', name: 'Airbase', cost: 32, req: 'freedom', x: 62, y: 72, desc: 'Unlocks Airbases and standard Jets (30 res).' },
+    { id: 'fighter', name: 'Fighter Jet', cost: 58, req: 'airbase', x: 86, y: 56, desc: 'Unlocks Fighter Jets (60 res) at Airbases.' },
+    { id: 'nuke', name: 'Nuke', cost: 78, req: 'airbase', x: 86, y: 84, desc: 'Unlocks Nukes (90 res) to wipe enemy territories.' },
+  ];
 
   const POLITICAL_CHOICES = [
     // Democratic Choices
@@ -92,25 +120,34 @@
     choicesRefreshAt: 180,
     nextRebelCheck: 25,
     research6: false,
+    research: { freedom: true, factory6: false, uni6: false, docks: false, airbase: false, fighter: false, nuke: false },
     rel: new Map(), // player<->other convenience mirror
     pairRel: new Map(), // symmetric nation-to-nation relations: "a|b" -> 'war'|'ally'|'neutral'
     passage: new Set(),
     aiPassage: new Set(), // AI nations granted passage across player territory
     alerts: [], // bottom-left notifications & incoming requests
     nextReqAt: 45,
-    ai: new Map(), // cid -> { res, pp, rp, ppAcc, rpAcc, research6, nextThink, warCooldown, ideoCooldown, reqCooldown }
+    ai: new Map(), // cid -> { res, pp, rp, ppAcc, rpAcc, research6, research, nextThink, warCooldown, allyCooldown, ideoCooldown, reqCooldown }
     cities: [],
     factories: [],
+    universities: [],
     docks: [],
+    airbases: [],
     armies: [],
     ships: [],
+    planes: [],
+    nukes: [],
+    missiles: [],
+    blasts: [],
     selArmy: null,
     selShip: null,
+    selPlane: null,
     selProv: null,
     selNation: null,
     giveTo: null, // country id we are currently handing a territory to
-    railMode: 'home', // 'home' | 'army' | 'ship' | 'nation' | 'self'
+    railMode: 'home', // 'home' | 'army' | 'ship' | 'plane' | 'nation' | 'self'
     buildKind: null,
+    nukeMode: false,
     log: [],
     projection: null,
     pathGen: null,
@@ -126,9 +163,13 @@
   const provG = $('#provinces');
   const cityG = $('#cityLayer');
   const factG = $('#factoryLayer');
+  const uniG = $('#uniLayer');
   const dockG = $('#dockLayer');
+  const airbaseG = $('#airbaseLayer');
   const shipG = $('#shipLayer');
   const armyG = $('#armyLayer');
+  const planeG = $('#planeLayer');
+  const missileG = $('#missileLayer');
   const ghostG = $('#ghostLayer');
   const provHover = $('#provHover');
   const provSel = $('#provSel');
@@ -511,16 +552,49 @@
     if (!p || (!force && !p.annexed)) return;
     for (const b of S.cities) if (buildingProv(b) === p) b.cid = p.owner;
     for (const b of S.factories) if (buildingProv(b) === p) b.cid = p.owner;
+    for (const b of S.universities) if (buildingProv(b) === p) b.cid = p.owner;
     for (const b of S.docks) if (buildingProv(b) === p) b.cid = p.owner;
+    for (const b of S.airbases) if (buildingProv(b) === p) b.cid = p.owner;
   };
   const myCities = () => S.cities.filter((c) => c.cid === S.player);
   const myFacts = () => S.factories.filter((f) => f.cid === S.player);
+  const myUnis = () => S.universities.filter((u) => u.cid === S.player);
   const myDocks = () => S.docks.filter((d) => d.cid === S.player);
+  const myAirbases = () => S.airbases.filter((b) => b.cid === S.player);
   const myShips = () => S.ships.filter((s) => s.cid === S.player);
+  const myPlanes = () => S.planes.filter((p) => p.cid === S.player);
+  const myNukes = () => S.nukes.filter((k) => k.cid === S.player);
   const rateOf = (f) => CONFIG.rate[clamp(f.level, 1, 6) - 1];
+  const uniRateOf = (u) => CONFIG.uniRate[clamp(u.level, 1, 6) - 1];
   const prodMult = () => Math.max(0, (S.productivity ?? 100) / 100);
   const rawTotalRate = () => myFacts().filter((f) => f.active && buildingState(f).usable).reduce((s, f) => s + rateOf(f), 0);
   const totalRate = () => Math.round(rawTotalRate() * prodMult() * 10) / 10;
+  const totalRPRate = () => myUnis().filter((u) => u.active && buildingState(u).usable).reduce((s, u) => s + uniRateOf(u), 0);
+  const hasResearch = (id) => id === 'freedom' || !!S.research[id];
+  const planeStrength = (pl) => (pl && pl.hp > 0 ? pl.hp : 0);
+
+  function unlockResearch(id) {
+    const node = RESEARCH_TREE.find((r) => r.id === id);
+    if (!node) return false;
+    if (hasResearch(id)) return false;
+    if (node.req && !hasResearch(node.req)) {
+      const reqNode = RESEARCH_TREE.find((r) => r.id === node.req);
+      toast(`Research ${reqNode ? reqNode.name : node.req} first`, 'warn');
+      return false;
+    }
+    if (S.rp < node.cost) {
+      toast(`${node.name} requires ${node.cost} RP`, 'warn');
+      return false;
+    }
+    S.rp -= node.cost;
+    S.research[id] = true;
+    if (id === 'factory6') S.research6 = true;
+    pushLog(`Researched: ${node.name}`, 'gain');
+    toast(`${node.name} unlocked!`, 'ok');
+    renderHUD();
+    renderRail();
+    return true;
+  }
 
   function applyProductivity(delta) {
     S.productivity = Math.max(0, Math.round((S.productivity ?? 100) + delta));
@@ -983,9 +1057,13 @@
     markerFrame = requestAnimationFrame(() => {
       markerFrame = 0;
       const s = (1 / S.k).toFixed(3);
-      for (const g of [...cityG.children, ...factG.children, ...dockG.children, ...shipG.children, ...armyG.children]) {
+      for (const g of [
+        ...cityG.children, ...factG.children, ...uniG.children, ...dockG.children,
+        ...airbaseG.children, ...shipG.children, ...armyG.children, ...planeG.children, ...missileG.children,
+      ]) {
         if (!g.dataset.x) continue;
-        g.setAttribute('transform', `translate(${g.dataset.x},${g.dataset.y}) scale(${s})`);
+        const rot = g.dataset.rot ? ` rotate(${g.dataset.rot})` : '';
+        g.setAttribute('transform', `translate(${g.dataset.x},${g.dataset.y}) scale(${s})${rot}`);
       }
     });
   }
@@ -1376,12 +1454,149 @@
     p.el.classList.remove('occ');
   }
 
+  function renderUniversities() {
+    uniG.textContent = '';
+    if (S.phase !== 'play') return;
+    for (const u of S.universities) {
+      if (!isAssetVisible(u)) continue;
+      const st = buildingState(u);
+      const [x, y] = llXY(u.lon, u.lat);
+      const g = markerAt(x, y, `uni-mark${u.active && st.usable ? ' live' : ''}${u.cid === S.player ? ' own' : ''}${st.contested ? ' contested' : ''}`, { id: u.id });
+      g.append(sEl('rect', { class: 'plate', x: '-7.6', y: '-7.6', width: '15.2', height: '15.2', rx: '3.2' }));
+      g.append(sEl('path', { class: 'cap', d: 'M0 -4.5 L5.2 -1.6 L0 1.2 L-5.2 -1.6 Z M-3.4 0.5 v2.8 c0 1 1.5 1.8 3.4 1.8 s3.4 -0.8 3.4 -1.8 v-2.8' }));
+      const lvl = sEl('text', { class: 'lvl', x: '0', y: '-11.6' });
+      lvl.textContent = `U${u.level}`;
+      g.append(lvl);
+      g.addEventListener('click', (e) => { e.stopPropagation(); openUniversity(u); });
+      uniG.appendChild(g);
+    }
+  }
+
+  function renderAirbases() {
+    airbaseG.textContent = '';
+    if (S.phase !== 'play') return;
+    for (const ab of S.airbases) {
+      if (!isAssetVisible(ab)) continue;
+      const st = buildingState(ab);
+      const [x, y] = llXY(ab.lon, ab.lat);
+      const g = markerAt(x, y, `airbase-mark${ab.cid === S.player ? ' own' : ''}${st.contested ? ' contested' : ''}`, { id: ab.id });
+      g.append(sEl('rect', { class: 'plate', x: '-8.2', y: '-8.2', width: '16.4', height: '16.4', rx: '3.2' }));
+      g.append(sEl('path', { class: 'runway', d: 'M-4.5 3.8 L4.5 -3.8 M-4.5 -3.8 L-1.2 -0.5 M1.2 0.5 L4.5 3.8' }));
+      const badge = sEl('text', { class: 'badge', x: '0', y: '-11.8' });
+      badge.textContent = 'AIR';
+      g.append(badge);
+      g.addEventListener('click', (e) => { e.stopPropagation(); openAirbase(ab); });
+      airbaseG.appendChild(g);
+    }
+  }
+
+  function visiblePlanes() {
+    return S.planes.filter((p) => isVisibleNation(p.cid));
+  }
+
+  const planeNodes = new Map();
+  function renderPlanes() {
+    if (S.phase !== 'play') {
+      planeG.textContent = '';
+      planeNodes.clear();
+      return;
+    }
+    const vis = visiblePlanes();
+    const keep = new Set(vis.map((p) => p.id));
+    for (const [id, node] of planeNodes) {
+      if (!keep.has(id)) {
+        node.remove();
+        planeNodes.delete(id);
+      }
+    }
+    const sc = (1 / S.k).toFixed(3);
+    for (const pl of vis) {
+      const [x, y] = llXY(pl.lon, pl.lat);
+      const cls = `plane-mark ${pl.kind === 'fighter' ? 'fighter' : 'jet'}${pl.cid === S.player ? ' own' : ''}${S.selPlane === pl.id ? ' sel' : ''}${pl.battling ? ' battling' : ''}`;
+      let g = planeNodes.get(pl.id);
+      if (!g) {
+        g = sEl('g', { class: cls });
+        g.dataset.id = pl.id;
+        const rotG = sEl('g', { class: 'rot' });
+        const wing = sEl('path', {
+          class: 'wing',
+          d: pl.kind === 'fighter'
+            ? 'M0 -9.5 L2.2 -3 L9.5 2.5 L9.5 4.8 L2.2 2.2 L1.8 6.5 L4.4 8.5 L4.4 9.8 L0 8.2 L-4.4 9.8 L-4.4 8.5 L-1.8 6.5 L-2.2 2.2 L-9.5 4.8 L-9.5 2.5 L-2.2 -3 Z'
+            : 'M0 -8.5 L1.8 -2 L8.2 3 L8.2 4.8 L1.8 2.4 L1.4 6 L3.6 7.8 L3.6 9 L0 7.6 L-3.6 9 L-3.6 7.8 L-1.4 6 L-1.8 2.4 L-8.2 4.8 L-8.2 3 L-1.8 -2 Z',
+        });
+        rotG.appendChild(wing);
+        const cnt = sEl('text', { class: 'cnt', x: '0', y: '14.6' });
+        g.append(rotG, cnt);
+        g.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cur = S.planes.find((q) => q.id === pl.id);
+          if (cur) selectPlane(cur);
+        });
+        planeG.appendChild(g);
+        planeNodes.set(pl.id, g);
+      } else {
+        g.setAttribute('class', cls);
+      }
+      g.dataset.x = x.toFixed(2);
+      g.dataset.y = y.toFixed(2);
+      g.setAttribute('transform', `translate(${x.toFixed(2)},${y.toFixed(2)}) scale(${sc})`);
+      g.children[0].setAttribute('transform', `rotate(${(pl.heading || 0).toFixed(1)})`);
+      g.children[1].textContent = `${Math.max(1, Math.round(pl.hp))}`;
+    }
+  }
+
+  function renderMissiles() {
+    missileG.textContent = '';
+    if (S.phase !== 'play') return;
+    const sc = (1 / S.k).toFixed(3);
+    const now = performance.now();
+    // Active flying nukes — ALWAYS VISIBLE TO EVERYONE (no fog of war)
+    for (const m of S.missiles) {
+      const [fx, fy] = llXY(m.fromLon, m.fromLat);
+      const [tx, ty] = llXY(m.toLon, m.toLat);
+      const [cx, cy] = llXY(m.lon, m.lat);
+      missileG.appendChild(sEl('path', {
+        class: 'nuke-path',
+        d: `M${fx.toFixed(2)},${fy.toFixed(2)} L${tx.toFixed(2)},${ty.toFixed(2)}`,
+      }));
+      const tgt = sEl('g', {
+        transform: `translate(${tx.toFixed(2)},${ty.toFixed(2)}) scale(${sc})`,
+      });
+      tgt.appendChild(sEl('circle', { class: 'nuke-target-ring', r: '11' }));
+      missileG.appendChild(tgt);
+
+      const ang = (Math.atan2(ty - fy, tx - fx) * 180) / Math.PI + 90;
+      const wh = sEl('g', {
+        class: 'nuke-warhead',
+        transform: `translate(${cx.toFixed(2)},${cy.toFixed(2)}) scale(${sc}) rotate(${ang.toFixed(1)})`,
+      });
+      wh.appendChild(sEl('path', { d: 'M0 -8.5 L2.6 -1.5 L2.6 5.5 L4.2 8 L0 6.2 L-4.2 8 L-2.6 5.5 L-2.6 -1.5 Z' }));
+      missileG.appendChild(wh);
+    }
+    // Expanding shockwaves on impact (visible to everyone)
+    S.blasts = S.blasts.filter((b) => now - b.start < 1650);
+    for (const b of S.blasts) {
+      const [bx, by] = llXY(b.lon, b.lat);
+      const bg = sEl('g', {
+        class: 'nuke-blast',
+        transform: `translate(${bx.toFixed(2)},${by.toFixed(2)}) scale(${sc})`,
+      });
+      bg.appendChild(sEl('circle', { class: 'ring2', r: '8' }));
+      bg.appendChild(sEl('circle', { class: 'ring1', r: '4' }));
+      missileG.appendChild(bg);
+    }
+  }
+
   function renderAssets() {
     renderCities();
     renderFactories();
+    renderUniversities();
     renderDocks();
+    renderAirbases();
     renderShips();
     renderArmies();
+    renderPlanes();
+    renderMissiles();
   }
 
   function paint() {
@@ -1395,6 +1610,7 @@
       for (const [cid, n] of S.nations) if (n.baseEl) n.baseEl.setAttribute('fill-opacity', cid === S.pick ? '0.85' : '0.28');
     }
     mapSvg.classList.toggle('build-mode', !!S.buildKind);
+    document.body.classList.toggle('nuke-mode', !!S.nukeMode);
     renderAssets();
   }
 
@@ -1449,9 +1665,20 @@
     const r = totalRate();
     $('#sResRate').textContent = r ? `+${r}/10s` : 'idle';
     $('#sResRate').classList.toggle('idle', !r);
-    $('#sRPRate').textContent = `+1/${CONFIG.rpEvery}s`;
+    const rpRate = totalRPRate();
+    $('#sRPRate').textContent = rpRate ? `+${rpRate}/30s` : 'idle';
+    $('#sRPRate').classList.toggle('idle', !rpRate);
     $('#sPPRate').textContent = `+1/${CONFIG.ppEvery}s`;
     $('#buildBtn').disabled = S.phase !== 'play';
+    if ($('#researchBtn')) $('#researchBtn').disabled = S.phase !== 'play';
+    const nb = $('#nukeBtn');
+    const nc = $('#nukeCount');
+    if (nb && nc) {
+      const cnt = myNukes().length;
+      nc.textContent = String(cnt);
+      nb.classList.toggle('empty', cnt === 0);
+      nb.classList.toggle('active', !!S.nukeMode);
+    }
   }
 
   /* ---------------- selection ---------------- */
@@ -1459,11 +1686,13 @@
     S.selProv = p;
     S.selArmy = null;
     S.selShip = null;
+    S.selPlane = null;
     provSel.setAttribute('d', p ? p.d : '');
     if (p) openNationRail(p.owner, p);
     else homeRail();
     renderArmies();
     renderShips();
+    renderPlanes();
   }
 
   function clearProvince() {
@@ -1479,11 +1708,13 @@
     }
     S.selArmy = a.id;
     S.selShip = null;
+    S.selPlane = null;
     S.selNation = S.player;
     S.railMode = 'army';
     clearProvince();
     renderArmies();
     renderShips();
+    renderPlanes();
     renderRail();
     revealRail();
   }
@@ -1496,22 +1727,49 @@
     }
     S.selShip = sh.id;
     S.selArmy = null;
+    S.selPlane = null;
     S.selNation = S.player;
     S.railMode = 'ship';
     clearProvince();
     renderArmies();
     renderShips();
+    renderPlanes();
+    renderRail();
+    revealRail();
+  }
+
+  function selectPlane(pl) {
+    if (pl.cid !== S.player) {
+      clearProvince();
+      openNationRail(pl.cid, landAt(pl.lon, pl.lat), null);
+      return;
+    }
+    S.selPlane = pl.id;
+    S.selArmy = null;
+    S.selShip = null;
+    S.selNation = S.player;
+    S.railMode = 'plane';
+    clearProvince();
+    renderArmies();
+    renderShips();
+    renderPlanes();
     renderRail();
     revealRail();
   }
 
   /* ---------------- map interaction ---------------- */
   function onMapClick(e) {
-    if (e.target.closest('.army-mark, .ship-mark, .city-mark, .factory-mark, .dock-mark')) return;
+    if (e.target.closest('.army-mark, .ship-mark, .plane-mark, .city-mark, .factory-mark, .uni-mark, .dock-mark, .airbase-mark')) {
+      if (!S.nukeMode) return;
+    }
     const ll = screenLL(e);
     const p = landAt(ll[0], ll[1]);
     if (S.phase === 'setup') {
       if (p) selectNation(p.cid);
+      return;
+    }
+    if (S.nukeMode) {
+      handleNukeTarget(ll, p);
       return;
     }
     if (S.giveTo) { giveProvince(p, S.giveTo); return; }
@@ -1553,11 +1811,52 @@
     return best;
   }
 
+  function hitPlaneAt(e, ll, excludeId = null) {
+    const mk = e.target.closest && e.target.closest('.plane-mark');
+    if (mk && mk.dataset.id && mk.dataset.id !== excludeId) {
+      const found = S.planes.find((x) => x.id === mk.dataset.id);
+      if (found) return found;
+    }
+    if (!ll) return null;
+    const tol = 1.4 / Math.sqrt(S.k);
+    let best = null, bestD = tol;
+    for (const pl of visiblePlanes()) {
+      if (pl.id === excludeId) continue;
+      const d = dist(pl.lon, pl.lat, ll[0], ll[1]);
+      if (d < bestD) { bestD = d; best = pl; }
+    }
+    return best;
+  }
+
   function onMapContext(e) {
     e.preventDefault();
     if (S.phase !== 'play') return;
     const ll = screenLL(e);
     if (!ll || !Number.isFinite(ll[0]) || !Number.isFinite(ll[1])) return;
+
+    if (S.railMode === 'plane' && S.selPlane) {
+      const pl = S.planes.find((x) => x.id === S.selPlane);
+      if (!pl || pl.cid !== S.player) return;
+
+      const clickedPlane = hitPlaneAt(e, ll, pl.id);
+      if (clickedPlane && clickedPlane.cid !== pl.cid) {
+        orderAttackWithPlane(pl, clickedPlane, 'plane');
+        return;
+      }
+      const clickedArmy = hitArmyAt(e, ll);
+      if (clickedArmy && clickedArmy.cid !== pl.cid) {
+        orderAttackWithPlane(pl, clickedArmy, 'army');
+        return;
+      }
+      const clickedShip = hitShipAt(e, ll);
+      if (clickedShip && clickedShip.cid !== pl.cid) {
+        orderAttackWithPlane(pl, clickedShip, 'ship');
+        return;
+      }
+
+      orderPlaneFly(pl, ll[0], ll[1]);
+      return;
+    }
 
     if (S.railMode === 'army' && S.selArmy) {
       const a = S.armies.find((x) => x.id === S.selArmy);
@@ -1607,44 +1906,124 @@
 
     if (S.selArmy) toast('Open the troop menu to march', 'warn');
     else if (S.selShip) toast('Open the ship menu to sail', 'warn');
+    else if (S.selPlane) toast('Open the plane menu to fly', 'warn');
+  }
+
+  /* ---------------- research tree ---------------- */
+  function openResearchTree() {
+    if (S.phase !== 'play') return;
+    const card = el('div', 'modal-inner research-modal');
+    const edges = [
+      ['freedom', 'factory6'],
+      ['freedom', 'uni6'],
+      ['freedom', 'docks'],
+      ['freedom', 'airbase'],
+      ['airbase', 'fighter'],
+      ['airbase', 'nuke'],
+    ];
+    const byId = new Map(RESEARCH_TREE.map((r) => [r.id, r]));
+    const linesHtml = edges.map(([a, b]) => {
+      const na = byId.get(a), nb = byId.get(b);
+      const cls = hasResearch(b) ? 'done' : hasResearch(a) ? 'ready' : '';
+      return `<line class="rt-edge ${cls}" x1="${na.x}%" y1="${na.y}%" x2="${nb.x}%" y2="${nb.y}%" />`;
+    }).join('');
+    const nodesHtml = RESEARCH_TREE.map((node) => {
+      const owned = hasResearch(node.id);
+      const reqMet = !node.req || hasResearch(node.req);
+      const canBuy = !owned && reqMet && S.rp >= node.cost;
+      const cls = owned ? 'owned' : !reqMet ? 'locked-req' : canBuy ? 'ready' : '';
+      const costText = owned ? 'Owned' : `${node.cost} RP`;
+      return `<button type="button" class="rt-node ${cls}" data-res="${node.id}" style="left:${node.x}%;top:${node.y}%" ${owned ? 'disabled' : ''}>
+        <div class="rt-node-top">
+          <span class="rt-title">${esc(node.name)}</span>
+          <span class="rt-cost">${costText}</span>
+        </div>
+        <span class="rt-sub">${esc(node.desc)}</span>
+      </button>`;
+    }).join('');
+
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Technology</p><h3>Research Tree</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <p class="rt-rp">Available Research Points: <strong>${fmt(S.rp)} RP</strong> (+${totalRPRate()}/30s from Universities)</p>
+      <div class="rt-board">
+        <svg class="rt-lines" viewBox="0 0 100 100" preserveAspectRatio="none">${linesHtml}</svg>
+        ${nodesHtml}
+      </div>
+      <p class="modal-foot">Build Universities to earn Research Points. Click any available node to unlock it.</p>`;
+    openModal(card);
+    card.querySelectorAll('[data-res]').forEach((btn) => btn.addEventListener('click', () => {
+      if (unlockResearch(btn.dataset.res)) openResearchTree();
+    }));
   }
 
   /* ---------------- build ---------------- */
   function openBuild() {
     if (S.phase !== 'play') return;
+    const dockUnlocked = hasResearch('docks');
+    const airUnlocked = hasResearch('airbase');
     const card = el('div', 'modal-inner build-card');
     card.innerHTML = `
       <header class="modal-head">
         <div><p class="eyebrow">Construction</p><h3>What are we building?</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <div class="build-grid three">
+      <div class="build-grid five">
         <button class="build-opt" data-kind="city">
           <span class="bo-icon city"></span>
           <span class="bo-name">City</span>
           <span class="bo-cost">${CONFIG.cityCost} resources</span>
-          <span class="bo-note">A settlement on the map. Recruit infantry there and rename it.</span>
+          <span class="bo-note">Recruit Infantry (${CONFIG.recruitCost} res each) and rename it.</span>
         </button>
         <button class="build-opt" data-kind="factory">
           <span class="bo-icon factory"></span>
           <span class="bo-name">Factory</span>
           <span class="bo-cost">${CONFIG.factoryCost} resources</span>
-          <span class="bo-note">Generates resources once activated. Upgrade it up to level 6.</span>
+          <span class="bo-note">Generates resources once activated. Upgrade up to level 6.</span>
         </button>
-        <button class="build-opt" data-kind="dock">
+        <button class="build-opt" data-kind="university">
+          <span class="bo-icon uni"></span>
+          <span class="bo-name">University</span>
+          <span class="bo-cost">${CONFIG.uniCost} resources</span>
+          <span class="bo-note">Generates RP every 30s (1 to 8 RP by level).</span>
+        </button>
+        <button class="build-opt${dockUnlocked ? '' : ' locked'}" data-kind="dock">
           <span class="bo-icon dock"></span>
           <span class="bo-name">Dock</span>
-          <span class="bo-cost">${CONFIG.dockCost} resources</span>
-          <span class="bo-note">Snaps to your coast. Build Navy ships (${CONFIG.navyCost} res each) to cross seas.</span>
+          <span class="bo-cost">${dockUnlocked ? `${CONFIG.dockCost} resources` : `Research · ${CONFIG.docksRP} RP`}</span>
+          <span class="bo-note">${dockUnlocked ? `Snaps to coast. Build Navy ships (${CONFIG.navyCost} res each).` : 'Unlock Docks in the Research Tree first.'}</span>
+        </button>
+        <button class="build-opt${airUnlocked ? '' : ' locked'}" data-kind="airbase">
+          <span class="bo-icon airbase"></span>
+          <span class="bo-name">Airbase</span>
+          <span class="bo-cost">${airUnlocked ? `${CONFIG.airbaseCost} resources` : `Research · ${CONFIG.airbaseRP} RP`}</span>
+          <span class="bo-note">${airUnlocked ? 'Recruit Jets, Fighter Jets, and Nukes.' : 'Unlock Airbase in the Research Tree first.'}</span>
         </button>
       </div>
-      <p class="modal-foot">Cities and factories go on land you hold. Docks snap to your coasts and shores.</p>`;
+      <p class="modal-foot">Cities, factories, universities & airbases go on land you hold. Docks snap to your coasts.</p>`;
     openModal(card);
     card.querySelectorAll('[data-kind]').forEach((b) => b.addEventListener('click', () => {
       const kind = b.dataset.kind;
-      const cost = kind === 'city' ? CONFIG.cityCost : kind === 'dock' ? CONFIG.dockCost : CONFIG.factoryCost;
+      if (kind === 'dock' && !hasResearch('docks')) {
+        toast(`Research Docks (${CONFIG.docksRP} RP) in the Research Tree first`, 'warn');
+        openResearchTree();
+        return;
+      }
+      if (kind === 'airbase' && !hasResearch('airbase')) {
+        toast(`Research Airbase (${CONFIG.airbaseRP} RP) in the Research Tree first`, 'warn');
+        openResearchTree();
+        return;
+      }
+      const cost = kind === 'city' ? CONFIG.cityCost
+        : kind === 'dock' ? CONFIG.dockCost
+        : kind === 'university' ? CONFIG.uniCost
+        : kind === 'airbase' ? CONFIG.airbaseCost
+        : CONFIG.factoryCost;
       if (S.res < cost) { toast(`You need ${cost} resources`, 'warn'); return; }
       closeModal();
+      S.nukeMode = false;
       S.buildKind = kind;
       paint();
       if (kind === 'dock') {
@@ -1658,13 +2037,14 @@
   function placeBuild(ll, prov) {
     const kind = S.buildKind;
     if (kind === 'dock') {
+      if (!hasResearch('docks')) { toast('Research Docks first', 'warn'); cancelBuild(); return; }
       const snap = findNearestOwnedCoast(S.player, ll[0], ll[1], 3.5);
       if (!snap) {
         toast('Docks can only be built on your shores/coasts', 'warn');
         return;
       }
       if (S.res < CONFIG.dockCost) { toast(`You need ${CONFIG.dockCost} resources`, 'warn'); cancelBuild(); return; }
-      const near = [...S.cities, ...S.factories, ...S.docks].some((o) => dist(o.lon, o.lat, snap.shore[0], snap.shore[1]) < 0.6);
+      const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, snap.shore[0], snap.shore[1]) < 0.6);
       if (near) { toast('Too close to another build', 'warn'); return; }
       S.res -= CONFIG.dockCost;
       const d = {
@@ -1688,9 +2068,12 @@
       toast('You can only build on land you hold', 'warn');
       return;
     }
-    const cost = kind === 'city' ? CONFIG.cityCost : CONFIG.factoryCost;
+    const cost = kind === 'city' ? CONFIG.cityCost
+      : kind === 'university' ? CONFIG.uniCost
+      : kind === 'airbase' ? CONFIG.airbaseCost
+      : CONFIG.factoryCost;
     if (S.res < cost) { toast(`You need ${cost} resources`, 'warn'); cancelBuild(); return; }
-    const near = [...S.cities, ...S.factories, ...S.docks].some((o) => dist(o.lon, o.lat, ll[0], ll[1]) < 0.6);
+    const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, ll[0], ll[1]) < 0.6);
     if (near) { toast('Too close to another build', 'warn'); return; }
     S.res -= cost;
     if (kind === 'city') {
@@ -1700,6 +2083,24 @@
       cancelBuild();
       paint(); renderHUD(); renderRail();
       openCity(c, true);
+      return;
+    }
+    if (kind === 'university') {
+      const u = { id: `u${S.seq++}`, cid: S.player, name: `${prov.name} University`, lon: ll[0], lat: ll[1], level: 1, active: true, acc: 0, provId: prov.pid };
+      S.universities.push(u);
+      pushLog(`University built in ${prov.name} (+1 RP/30s)`, 'gain');
+      cancelBuild();
+      paint(); renderHUD(); renderRail();
+      openUniversity(u, true);
+      return;
+    }
+    if (kind === 'airbase') {
+      const ab = { id: `ab${S.seq++}`, cid: S.player, name: `${prov.name} Airbase`, lon: ll[0], lat: ll[1], provId: prov.pid };
+      S.airbases.push(ab);
+      pushLog(`Airbase constructed in ${prov.name}`, 'gain');
+      cancelBuild();
+      paint(); renderHUD(); renderRail();
+      openAirbase(ab, true);
       return;
     }
     const f = { id: `f${S.seq++}`, cid: S.player, name: `Factory ${myFacts().length + 1}`, lon: ll[0], lat: ll[1], level: 1, active: false, provId: prov.pid };
@@ -1851,7 +2252,7 @@
   function openFactory(f, fresh) {
     const next = f.level + 1;
     const cost = CONFIG.upCost[next];
-    const locked6 = next === 6 && !S.research6;
+    const locked6 = next === 6 && !hasResearch('factory6');
     const st = buildingState(f);
     const canUse = st.usable && f.cid === S.player;
     const holderName = (nation(st.holder) || {}).name || 'Occupier';
@@ -1879,12 +2280,12 @@
       <div class="modal-actions">
         ${canUse ? `<button class="btn ${f.active ? 'btn-warn' : 'btn-primary'}" id="factToggle">${f.active ? 'Deactivate' : 'Activate'}</button>
         ${f.level >= 6 ? '<button class="btn btn-ghost" disabled>Max level</button>'
-    : locked6 && !S.research6
+    : locked6
       ? `<button class="btn btn-primary" id="factRes">Research level 6 · ${CONFIG.lvl6RP} RP</button>`
       : `<button class="btn btn-ghost" id="factUp">Upgrade · ${cost} resources</button>`}` : ''}
         <button class="btn btn-ghost" data-close>Close</button>
       </div>
-      <p class="modal-foot">${locked6 && !S.research6 ? 'Level 6 needs the factory research first.' : f.level >= 6 ? 'Factory is at maximum output.' : `Upgrading to level ${next} gives ${CONFIG.rate[next - 1]} resources every 10 seconds.`}</p>`;
+      <p class="modal-foot">${locked6 ? 'Level 6 needs Factory Level 6 in the Research Tree (22 RP).' : f.level >= 6 ? 'Factory is at maximum output.' : `Upgrading to level ${next} gives ${CONFIG.rate[next - 1]} resources every 10 seconds.`}</p>`;
     openModal(card);
     if (!canUse) return;
 
@@ -1910,11 +2311,187 @@
 
     const res = $('#factRes');
     if (res) res.addEventListener('click', () => {
-      if (S.rp < CONFIG.lvl6RP) { toast(`Research needs ${CONFIG.lvl6RP} research points`, 'warn'); return; }
-      S.rp -= CONFIG.lvl6RP;
-      S.research6 = true;
-      pushLog('Factory automation researched — level 6 unlocked', 'gain');
-      renderHUD(); renderRail(); openFactory(f, fresh);
+      if (unlockResearch('factory6')) openFactory(f, fresh);
+    });
+  }
+
+  function openUniversity(u, fresh) {
+    const next = u.level + 1;
+    const cost = CONFIG.uniUpCost[next];
+    const locked6 = next === 6 && !hasResearch('uni6');
+    const st = buildingState(u);
+    const canUse = st.usable && u.cid === S.player;
+    const holderName = (nation(st.holder) || {}).name || 'Occupier';
+    const ownerName = (nation(u.cid) || {}).name || 'Owner';
+    const running = u.active && st.usable;
+    const card = el('div', 'modal-inner fact-card');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">University · level ${u.level}</p><h3>${esc(u.name)}</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <p class="modal-sub">${esc(ownerName)}</p>
+      <div class="fact-state ${st.contested ? 'contested' : running ? 'on' : 'off'}">
+        <span class="dot"></span>
+        <div>
+          <strong>${st.contested ? `Occupied in active war (${esc(holderName)})` : running ? 'Researching' : 'Paused'}</strong>
+          <span>${st.contested ? `Research suspended — unusable until ${esc(ownerName)} retakes it or the war ends` : running ? `Producing ${uniRateOf(u)} RP / 30s` : 'Not producing RP'}</span>
+        </div>
+      </div>
+      <dl class="fact-stats">
+        <div><dt>Level</dt><dd>${u.level} / ${hasResearch('uni6') ? 6 : 5}</dd></div>
+        <div><dt>Output</dt><dd>${st.usable ? `${uniRateOf(u)} RP / 30s` : '0 (locked)'}</dd></div>
+        <div><dt>Next level</dt><dd>${u.level >= 6 ? 'maxed' : `${CONFIG.uniRate[next - 1]} RP / 30s`}</dd></div>
+      </dl>
+      <div class="modal-actions">
+        ${canUse ? `<button class="btn ${u.active ? 'btn-warn' : 'btn-primary'}" id="uniToggle">${u.active ? 'Pause' : 'Resume'}</button>
+        ${u.level >= 6 ? '<button class="btn btn-ghost" disabled>Max level</button>'
+    : locked6
+      ? `<button class="btn btn-primary" id="uniRes">Research Lvl 6 · ${CONFIG.uniLvl6RP} RP</button>`
+      : `<button class="btn btn-ghost" id="uniUp">Upgrade · ${cost} res</button>`}` : ''}
+        <button class="btn btn-ghost" data-close>${fresh ? 'Close' : 'Done'}</button>
+      </div>
+      <p class="modal-foot">${locked6 ? 'Level 5 is max until University Level 6 (26 RP) is unlocked in the Research Tree.' : u.level >= 6 ? 'University is at maximum research output (8 RP / 30s).' : `Levels: 1 (1/30), 2 (2/30), 3 (4/30), 4 (5/30), 5 (6/30), 6 (8/30).`}</p>`;
+    openModal(card);
+    if (!canUse) return;
+    $('#uniToggle').addEventListener('click', () => {
+      if (!buildingState(u).usable) { openUniversity(u, fresh); return; }
+      u.active = !u.active;
+      paint(); renderHUD(); renderRail();
+      openUniversity(u, fresh);
+    });
+    const up = $('#uniUp');
+    if (up) up.addEventListener('click', () => {
+      if (u.cid !== S.player || !buildingState(u).usable) return;
+      if (S.res < cost) { toast(`Upgrading needs ${cost} resources`, 'warn'); return; }
+      S.res -= cost;
+      u.level = next;
+      pushLog(`${u.name} upgraded to level ${u.level} (${uniRateOf(u)} RP/30s)`, 'gain');
+      toast(`University level ${u.level}`, 'ok');
+      renderHUD(); paint(); renderRail();
+      openUniversity(u, fresh);
+    });
+    const res = $('#uniRes');
+    if (res) res.addEventListener('click', () => {
+      if (unlockResearch('uni6')) openUniversity(u, fresh);
+    });
+  }
+
+  function spawnPlane(ab, kind) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = S.planes.some((p) => dist(p.lon, p.lat, ab.lon, ab.lat) < 0.35) ? 0.28 : 0;
+    const pl = {
+      id: `pl${S.seq++}`,
+      cid: ab.cid,
+      kind,
+      name: kind === 'fighter' ? 'Fighter Jet' : 'Jet',
+      lon: ab.lon + Math.cos(ang) * rad,
+      lat: ab.lat + Math.sin(ang) * rad * 0.72,
+      hp: kind === 'fighter' ? CONFIG.fighterHP : CONFIG.jetHP,
+      maxHp: kind === 'fighter' ? CONFIG.fighterHP : CONFIG.jetHP,
+      heading: 0,
+      moving: false,
+      battling: false,
+      battleWith: null,
+      battleKind: null,
+      targetId: null,
+      targetKind: null,
+    };
+    S.planes.push(pl);
+    return pl;
+  }
+
+  function openAirbase(ab, fresh) {
+    const st = buildingState(ab);
+    const prov = st.prov || landAt(ab.lon, ab.lat);
+    const canUse = st.usable && ab.cid === S.player;
+    const holderName = (nation(st.holder) || {}).name || 'Occupier';
+    const ownerName = (nation(ab.cid) || {}).name || 'Owner';
+    const fUnlocked = hasResearch('fighter');
+    const nUnlocked = hasResearch('nuke');
+    const baseNukes = S.nukes.filter((k) => k.cid === ab.cid && k.baseId === ab.id).length;
+    const card = el('div', 'modal-inner dock-card');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Airbase</p><h3>${esc(ab.name)}</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <p class="modal-sub">${esc(ownerName)}</p>
+      ${st.contested ? `<div class="fact-state contested"><span class="dot"></span><div><strong>Occupied in active war (${esc(holderName)})</strong><span>Cannot recruit aircraft until ${esc(ownerName)} retakes it or the war ends.</span></div></div>` : ''}
+      ${canUse ? `<label class="field"><span>Name</span><input id="abName" value="${esc(ab.name)}" maxlength="28" /></label>` : ''}
+      <dl class="fact-stats">
+        <div><dt>Province</dt><dd>${esc(prov ? prov.name : '—')}</dd></div>
+        <div><dt>Stored nukes</dt><dd>${baseNukes}</dd></div>
+      </dl>
+      ${canUse ? `<div class="airbase-recruit-grid">
+        <div class="ab-unit-row">
+          <div class="ab-unit-info"><strong>Jet</strong><span>${CONFIG.jetCost} res · ${CONFIG.jetHP} pts · fast flight (No Research)</span></div>
+          <button class="btn btn-sm btn-primary" id="abRecJet">Recruit · ${CONFIG.jetCost} res</button>
+        </div>
+        <div class="ab-unit-row">
+          <div class="ab-unit-info"><strong>Fighter Jet</strong><span>${fUnlocked ? `${CONFIG.fighterCost} res · ${CONFIG.fighterHP} pts · air superiority` : `Locked — Research ${CONFIG.fighterRP} RP`}</span></div>
+          <button class="btn btn-sm ${fUnlocked ? 'btn-primary' : 'btn-ghost'}" id="abRecFighter">${fUnlocked ? `Recruit · ${CONFIG.fighterCost} res` : 'Research'}</button>
+        </div>
+        <div class="ab-unit-row">
+          <div class="ab-unit-info"><strong>Nuke</strong><span>${nUnlocked ? `${CONFIG.nukeCost} res · wipes territory buildings & armies` : `Locked — Research ${CONFIG.nukeRP} RP`}</span></div>
+          <button class="btn btn-sm ${nUnlocked ? 'btn-danger' : 'btn-ghost'}" id="abRecNuke">${nUnlocked ? `Buy Nuke · ${CONFIG.nukeCost} res` : 'Research'}</button>
+        </div>
+      </div>` : ''}
+      <div class="modal-actions">
+        ${canUse ? '<button class="btn btn-ghost" id="abSave">Save name</button>' : ''}
+        <button class="btn btn-ghost" data-close>${fresh ? 'Close' : 'Done'}</button>
+      </div>
+      <p class="modal-foot">Planes stay stationary until ordered, fly quickly over both land and water, and fight enemy units.</p>`;
+    openModal(card);
+    if (!canUse) return;
+    const save = () => {
+      const v = $('#abName').value.trim();
+      if (!v) return;
+      ab.name = v;
+      paint(); renderRail();
+      toast('Airbase renamed', 'ok');
+    };
+    $('#abSave').addEventListener('click', save);
+    $('#abName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { save(); closeModal(); } });
+    $('#abRecJet').addEventListener('click', () => {
+      if (!buildingState(ab).usable) { openAirbase(ab, fresh); return; }
+      if (S.res < CONFIG.jetCost) { toast(`Recruiting a Jet costs ${CONFIG.jetCost} resources`, 'warn'); return; }
+      S.res -= CONFIG.jetCost;
+      const pl = spawnPlane(ab, 'jet');
+      pushLog(`Jet deployed at ${ab.name}`, 'gain');
+      fxGain(pl.lon, pl.lat, '+Jet');
+      renderHUD(); renderPlanes(); renderRail();
+      openAirbase(ab, fresh);
+    });
+    $('#abRecFighter').addEventListener('click', () => {
+      if (!hasResearch('fighter')) {
+        if (!unlockResearch('fighter')) openResearchTree();
+        else openAirbase(ab, fresh);
+        return;
+      }
+      if (!buildingState(ab).usable) { openAirbase(ab, fresh); return; }
+      if (S.res < CONFIG.fighterCost) { toast(`Recruiting a Fighter Jet costs ${CONFIG.fighterCost} resources`, 'warn'); return; }
+      S.res -= CONFIG.fighterCost;
+      const pl = spawnPlane(ab, 'fighter');
+      pushLog(`Fighter Jet deployed at ${ab.name}`, 'gain');
+      fxGain(pl.lon, pl.lat, '+Fighter');
+      renderHUD(); renderPlanes(); renderRail();
+      openAirbase(ab, fresh);
+    });
+    $('#abRecNuke').addEventListener('click', () => {
+      if (!hasResearch('nuke')) {
+        if (!unlockResearch('nuke')) openResearchTree();
+        else openAirbase(ab, fresh);
+        return;
+      }
+      if (!buildingState(ab).usable) { openAirbase(ab, fresh); return; }
+      if (S.res < CONFIG.nukeCost) { toast(`A Nuke costs ${CONFIG.nukeCost} resources`, 'warn'); return; }
+      S.res -= CONFIG.nukeCost;
+      S.nukes.push({ id: `nk${S.seq++}`, cid: S.player, baseId: ab.id, lon: ab.lon, lat: ab.lat });
+      pushLog(`Nuclear warhead stored at ${ab.name}`, 'gain');
+      fxGain(ab.lon, ab.lat, '+Nuke');
+      renderHUD(); renderRail();
+      openAirbase(ab, fresh);
     });
   }
 
@@ -2277,8 +2854,72 @@
       }
     }
 
+    let planesMoved = false;
+    let missilesMoved = false;
+
+    for (const pl of S.planes) {
+      if (!pl.moving || !pl.moveState) continue;
+      anyMoving = true;
+      planesMoved = true;
+      const ms = pl.moveState;
+      const t = clamp((now - ms.start) / ms.dur, 0, 1);
+      const pos = pointAlongPath(ms, t);
+      pl.lon = pos[0];
+      pl.lat = pos[1];
+
+      if (pl.targetId && pl.targetKind) {
+        const tgt = findPlaneTarget(pl.targetId, pl.targetKind);
+        if (!tgt) {
+          pl.targetId = null;
+          pl.targetKind = null;
+        } else if (dist(pl.lon, pl.lat, tgt.lon, tgt.lat) < 0.85) {
+          pl.moving = false;
+          pl.moveState = null;
+          startPlaneBattle(pl, tgt, pl.targetKind);
+          continue;
+        } else if (now - (ms.lastRepath || 0) > 350 && dist(tgt.lon, tgt.lat, ms.goal[0], ms.goal[1]) > 0.45) {
+          const speed = pl.kind === 'fighter' ? CONFIG.fighterSpeed : CONFIG.jetSpeed;
+          const [x0, y0] = llXY(pl.lon, pl.lat);
+          const [x1, y1] = llXY(tgt.lon, tgt.lat);
+          if (Math.hypot(x1 - x0, y1 - y0) > 1e-4) {
+            pl.heading = (Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI + 90;
+          }
+          Object.assign(ms, buildMoveState([[pl.lon, pl.lat], [tgt.lon, tgt.lat]], [tgt.lon, tgt.lat], speed, now));
+        }
+      }
+
+      if (t >= 1) {
+        pl.moving = false;
+        pl.moveState = null;
+        onPlaneArrive(pl);
+      }
+    }
+
+    if (S.missiles.length) {
+      anyMoving = true;
+      missilesMoved = true;
+      const impacted = [];
+      for (const m of S.missiles) {
+        const t = clamp((now - m.start) / m.dur, 0, 1);
+        m.lon = m.fromLon + (m.toLon - m.fromLon) * t;
+        m.lat = m.fromLat + (m.toLat - m.fromLat) * t;
+        if (t >= 1) impacted.push(m);
+      }
+      if (impacted.length) {
+        const doneIds = new Set(impacted.map((x) => x.id));
+        S.missiles = S.missiles.filter((x) => !doneIds.has(x.id));
+        for (const m of impacted) onNukeImpact(m);
+      }
+    }
+    if (S.blasts.length) {
+      anyMoving = true;
+      missilesMoved = true;
+    }
+
     if (armiesMoved) renderArmies();
     if (shipsMoved) renderShips();
+    if (planesMoved) renderPlanes();
+    if (missilesMoved) renderMissiles();
 
     if (anyMoving) requestAnimationFrame(tickUnits);
     else {
@@ -2380,6 +3021,197 @@
       renderHUD(); renderAssets(); renderRail();
       onDeclare();
     });
+  }
+
+  /* ---------------- nuclear missiles & plane flight ---------------- */
+  function toggleNukeMode() {
+    if (S.phase !== 'play') return;
+    if (S.nukeMode) { cancelNuke(); return; }
+    if (myNukes().length === 0) {
+      toast('No Nukes stored — buy Nukes at an Airbase', 'warn');
+      return;
+    }
+    if (S.buildKind) cancelBuild();
+    if (S.giveTo) cancelGive();
+    S.nukeMode = true;
+    paint();
+    renderHUD();
+    setHint('Nuke targeting active: click a territory owned by an enemy you are at war with (Esc cancels)', true);
+  }
+
+  function cancelNuke() {
+    if (!S.nukeMode) return;
+    S.nukeMode = false;
+    paint();
+    renderHUD();
+    clearHint();
+  }
+
+  function handleNukeTarget(ll, p) {
+    const stored = myNukes();
+    if (!stored.length) {
+      toast('No Nukes stored', 'warn');
+      cancelNuke();
+      return;
+    }
+    if (!p) {
+      toast('Click a territory owned by a country you are at war with', 'warn');
+      return;
+    }
+    if (p.owner === S.player || getRel(S.player, p.owner) !== 'war') {
+      toast('You can only nuke territories of countries you are at war with', 'warn');
+      return;
+    }
+    const nuke = stored[0];
+    S.nukes = S.nukes.filter((k) => k.id !== nuke.id);
+    S.nukeMode = false;
+    clearHint();
+    launchNuke(nuke, ll[0], ll[1], p);
+  }
+
+  function launchNuke(nuke, toLon, toLat, p) {
+    const ab = S.airbases.find((b) => b.id === nuke.baseId);
+    const fromLon = ab ? ab.lon : nuke.lon;
+    const fromLat = ab ? ab.lat : nuke.lat;
+    const mapDist = segMapLen([fromLon, fromLat], [toLon, toLat]);
+    const dur = Math.max(900, (mapDist / CONFIG.nukeSpeed) * 1000);
+    S.missiles.push({
+      id: `ms${S.seq++}`,
+      cid: nuke.cid,
+      fromLon,
+      fromLat,
+      toLon,
+      toLat,
+      lon: fromLon,
+      lat: fromLat,
+      start: performance.now(),
+      dur,
+      targetPid: p ? p.pid : null,
+    });
+    const targetName = p ? p.name : 'enemy territory';
+    pushLog(`Nuke launched at ${targetName}!`, 'war');
+    toast(`Nuke launched at ${targetName}!`, 'warn');
+    paint();
+    renderHUD();
+    renderRail();
+    ensureAnimLoop();
+  }
+
+  function onNukeImpact(m) {
+    const p = (m.targetPid && S.byId.get(m.targetPid)) || landAt(m.toLon, m.toLat);
+    S.blasts.push({ lon: m.toLon, lat: m.toLat, start: performance.now() });
+    if (p) {
+      const deadArmyIds = new Set(S.armies.filter((a) => armyProv(a) === p).map((a) => a.id));
+      const deadCities = S.cities.filter((c) => buildingProv(c) === p).length;
+      const deadFacts = S.factories.filter((f) => buildingProv(f) === p).length;
+      S.cities = S.cities.filter((c) => buildingProv(c) !== p);
+      S.factories = S.factories.filter((f) => buildingProv(f) !== p);
+      S.armies = S.armies.filter((a) => !deadArmyIds.has(a.id));
+      for (const a of S.armies) {
+        if (deadArmyIds.has(a.battleWith)) { a.battling = false; a.battleWith = null; a.battleKind = null; }
+        if (deadArmyIds.has(a.targetArmyId)) a.targetArmyId = null;
+      }
+      for (const pl of S.planes) {
+        if (pl.battleKind === 'army' && deadArmyIds.has(pl.battleWith)) {
+          pl.battling = false; pl.battleWith = null; pl.battleKind = null;
+        }
+        if (pl.targetKind === 'army' && deadArmyIds.has(pl.targetId)) {
+          pl.targetId = null; pl.targetKind = null;
+        }
+      }
+      if (S.selArmy && deadArmyIds.has(S.selArmy)) {
+        S.selArmy = null;
+        if (S.railMode === 'army') S.railMode = 'home';
+      }
+      const wipedParts = [];
+      if (deadFacts) wipedParts.push(`${deadFacts} ${deadFacts === 1 ? 'factory' : 'factories'}`);
+      if (deadCities) wipedParts.push(`${deadCities} ${deadCities === 1 ? 'city' : 'cities'}`);
+      if (deadArmyIds.size) wipedParts.push(`${deadArmyIds.size} ${deadArmyIds.size === 1 ? 'army' : 'armies'}`);
+      const detail = wipedParts.length ? ` — wiped ${wipedParts.join(', ')}` : ' — territory scorched';
+      pushLog(`Nuke detonated in ${p.name}${detail}`, 'war');
+      toast(`Nuke hit ${p.name}${detail}`, 'warn');
+    }
+    fxGain(m.toLon, m.toLat, 'NUKE HIT!', true);
+    renderAssets();
+    renderHUD();
+    renderRail();
+  }
+
+  function orderPlaneFly(pl, lon, lat) {
+    pl.targetId = null;
+    pl.targetKind = null;
+    const speed = pl.kind === 'fighter' ? CONFIG.fighterSpeed : CONFIG.jetSpeed;
+    const [x0, y0] = llXY(pl.lon, pl.lat);
+    const [x1, y1] = llXY(lon, lat);
+    if (Math.hypot(x1 - x0, y1 - y0) > 1e-4) {
+      pl.heading = (Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI + 90;
+    }
+    pl.moving = true;
+    pl.battling = false;
+    pl.battleWith = null;
+    pl.battleKind = null;
+    pl.moveState = buildMoveState([[pl.lon, pl.lat], [lon, lat]], [lon, lat], speed);
+    ensureAnimLoop();
+    if (S.railMode === 'plane') renderRail();
+    return true;
+  }
+
+  function orderAttackWithPlane(pl, target, targetKind) {
+    if (!pl || !target) return;
+    const rel = getRel(pl.cid, target.cid);
+    if (rel === 'ally') {
+      if (pl.cid === S.player) toast('Cannot attack an allied unit', 'warn');
+      return;
+    }
+    if (rel === 'neutral') {
+      if (pl.cid === S.player) askWarAndAttack(target.cid, () => orderAttackWithPlane(pl, target, targetKind));
+      return;
+    }
+    pl.targetId = target.id;
+    pl.targetKind = targetKind;
+    if (dist(pl.lon, pl.lat, target.lon, target.lat) < 0.85) {
+      pl.moving = false;
+      pl.moveState = null;
+      startPlaneBattle(pl, target, targetKind);
+      return;
+    }
+    const speed = pl.kind === 'fighter' ? CONFIG.fighterSpeed : CONFIG.jetSpeed;
+    const [x0, y0] = llXY(pl.lon, pl.lat);
+    const [x1, y1] = llXY(target.lon, target.lat);
+    if (Math.hypot(x1 - x0, y1 - y0) > 1e-4) {
+      pl.heading = (Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI + 90;
+    }
+    pl.moving = true;
+    pl.battling = false;
+    pl.battleWith = null;
+    pl.battleKind = null;
+    pl.moveState = buildMoveState([[pl.lon, pl.lat], [target.lon, target.lat]], [target.lon, target.lat], speed);
+    ensureAnimLoop();
+    if (S.railMode === 'plane') renderRail();
+  }
+
+  function onPlaneArrive(pl) {
+    if (pl.targetId && pl.targetKind) {
+      const tgt = findPlaneTarget(pl.targetId, pl.targetKind);
+      pl.targetId = null;
+      pl.targetKind = null;
+      if (tgt && atWar(pl.cid, tgt.cid) && dist(pl.lon, pl.lat, tgt.lon, tgt.lat) < 1.1) {
+        startPlaneBattle(pl, tgt, pl.targetKind || (tgt.inf != null ? 'army' : tgt.hp != null ? 'plane' : 'ship'));
+        return;
+      }
+    }
+    if (pl.cid === S.player) {
+      const p = landAt(pl.lon, pl.lat);
+      pushLog(`${pl.name} holding position${p ? ` over ${p.name}` : ' over water'}`, 'turn');
+    }
+  }
+
+  function findPlaneTarget(id, kind) {
+    if (!id) return null;
+    if (kind === 'plane') return S.planes.find((x) => x.id === id && x.hp > 0);
+    if (kind === 'army') return S.armies.find((x) => x.id === id && x.inf > 0);
+    if (kind === 'ship') return S.ships.find((x) => x.id === id);
+    return null;
   }
 
   function march(a, lon, lat, precomputedPath = null) {
@@ -2723,12 +3555,16 @@
       paintOwner(p);
       resolveBorderRegion(p);
     }
-    // remove defeated nation's leftover armies/ships/buildings or transfer buildings
+    // remove defeated nation's leftover armies/ships/planes/nukes or transfer buildings
     S.armies = S.armies.filter((a) => a.cid !== loserId);
     S.ships = S.ships.filter((s) => s.cid !== loserId);
+    S.planes = S.planes.filter((pl) => pl.cid !== loserId);
+    S.nukes = S.nukes.filter((k) => k.cid !== loserId);
     for (const c of S.cities) if (c.cid === loserId) c.cid = winnerId;
     for (const f of S.factories) if (f.cid === loserId) f.cid = winnerId;
+    for (const u of S.universities) if (u.cid === loserId) u.cid = winnerId;
     for (const d of S.docks) if (d.cid === loserId) d.cid = winnerId;
+    for (const ab of S.airbases) if (ab.cid === loserId) ab.cid = winnerId;
     // end any remaining AI wars involving loser
     for (const n of S.nations.values()) {
       if (getRel(loserId, n.id) === 'war') setRel(loserId, n.id, 'neutral');
@@ -2777,6 +3613,26 @@
     renderShips();
   }
 
+  function startPlaneBattle(pl, target, kind) {
+    if (!pl || !target || !atWar(pl.cid, target.cid)) return;
+    pl.moving = false; pl.moveState = null; pl.targetId = null; pl.targetKind = null;
+    pl.battling = true; pl.battleWith = target.id; pl.battleKind = kind;
+    if (kind === 'plane') {
+      target.moving = false; target.moveState = null; target.targetId = null; target.targetKind = null;
+      target.battling = true; target.battleWith = pl.id; target.battleKind = 'plane';
+    } else if (kind === 'army') {
+      target.moving = false; target.moveState = null; target.targetArmyId = null;
+      target.battling = true; target.battleWith = pl.id; target.battleKind = 'plane';
+    } else if (kind === 'ship') {
+      target.moving = false; target.moveState = null; target.targetShipId = null;
+      target.battling = true; target.battleWith = pl.id; target.battleKind = 'plane';
+    }
+    if (pl.cid === S.player || target.cid === S.player) {
+      pushLog(`Air strike engaged against ${nation(target.cid).name}!`, 'war');
+    }
+    renderPlanes();
+  }
+
   const battleFx = new Map();
   function resolveBattles() {
     if (S.phase !== 'play') return;
@@ -2784,14 +3640,15 @@
     // 1. Auto-engage stationary enemy armies at war in the same province or touching
     for (let i = 0; i < S.armies.length; i++) {
       const a = S.armies[i];
-      if (a.moving || a.inf <= 0) continue;
+      if (a.moving || a.inf <= 0 || a.battleKind === 'plane') continue;
       for (let j = i + 1; j < S.armies.length; j++) {
         const b = S.armies[j];
-        if (b.moving || b.inf <= 0 || !atWar(a.cid, b.cid)) continue;
+        if (b.moving || b.inf <= 0 || b.battleKind === 'plane' || !atWar(a.cid, b.cid)) continue;
         const close = dist(a.lon, a.lat, b.lon, b.lat) < 0.85 || (armyProv(a) && armyProv(a) === armyProv(b));
         if (close) {
           a.battling = true; b.battling = true;
           a.battleWith = b.id; b.battleWith = a.id;
+          a.battleKind = 'army'; b.battleKind = 'army';
         }
       }
     }
@@ -2800,10 +3657,10 @@
     const processed = new Set();
     let anyArmyChanged = false;
     for (const a of S.armies) {
-      if (!a.battling || !a.battleWith || processed.has(a.id)) continue;
+      if (!a.battling || !a.battleWith || a.battleKind === 'plane' || processed.has(a.id)) continue;
       const b = S.armies.find((x) => x.id === a.battleWith && x.inf > 0);
       if (!b || !atWar(a.cid, b.cid)) {
-        a.battling = false; a.battleWith = null;
+        a.battling = false; a.battleWith = null; a.battleKind = null;
         continue;
       }
       processed.add(a.id);
@@ -2867,13 +3724,14 @@
     // 3. Auto-engage stationary enemy ships close to each other
     for (let i = 0; i < S.ships.length; i++) {
       const s1 = S.ships[i];
-      if (s1.moving) continue;
+      if (s1.moving || s1.battleKind === 'plane') continue;
       for (let j = i + 1; j < S.ships.length; j++) {
         const s2 = S.ships[j];
-        if (s2.moving || !atWar(s1.cid, s2.cid)) continue;
+        if (s2.moving || s2.battleKind === 'plane' || !atWar(s1.cid, s2.cid)) continue;
         if (dist(s1.lon, s1.lat, s2.lon, s2.lat) < 0.95 && (shipStrength(s1) > 0 || shipStrength(s2) > 0)) {
           s1.battling = true; s2.battling = true;
           s1.battleWith = s2.id; s2.battleWith = s1.id;
+          s1.battleKind = 'ship'; s2.battleKind = 'ship';
         }
       }
     }
@@ -2883,10 +3741,10 @@
     let anyShipChanged = false;
     const sunkShips = new Set();
     for (const s1 of S.ships) {
-      if (!s1.battling || !s1.battleWith || shipProc.has(s1.id)) continue;
+      if (!s1.battling || !s1.battleWith || s1.battleKind === 'plane' || shipProc.has(s1.id)) continue;
       const s2 = S.ships.find((x) => x.id === s1.battleWith && !sunkShips.has(x.id));
       if (!s2 || !atWar(s1.cid, s2.cid)) {
-        s1.battling = false; s1.battleWith = null;
+        s1.battling = false; s1.battleWith = null; s1.battleKind = null;
         continue;
       }
       shipProc.add(s1.id);
@@ -2959,6 +3817,130 @@
       renderHUD(); renderRail();
     }
     if (anyShipChanged) renderShips();
+
+    // 5. Auto-engage stationary enemy planes / armies / ships near stationary planes
+    for (const pl of S.planes) {
+      if (pl.moving || pl.hp <= 0 || pl.battling) continue;
+      const ep = S.planes.find((x) => x !== pl && !x.moving && x.hp > 0 && !x.battling && atWar(pl.cid, x.cid) && dist(pl.lon, pl.lat, x.lon, x.lat) < 0.85);
+      if (ep) { startPlaneBattle(pl, ep, 'plane'); continue; }
+      const ea = S.armies.find((x) => !x.moving && x.inf > 0 && !x.battling && atWar(pl.cid, x.cid) && dist(pl.lon, pl.lat, x.lon, x.lat) < 0.85);
+      if (ea) { startPlaneBattle(pl, ea, 'army'); continue; }
+      const es = S.ships.find((x) => !x.moving && !x.battling && atWar(pl.cid, x.cid) && dist(pl.lon, pl.lat, x.lon, x.lat) < 0.85 && shipStrength(x) > 0);
+      if (es) { startPlaneBattle(pl, es, 'ship'); }
+    }
+
+    // 6. Resolve active plane battles (plane vs plane, army, or ship)
+    const planeProc = new Set();
+    let anyPlaneChanged = false;
+    let planeArmyChanged = false;
+    const sunkPlaneShips = new Set();
+    for (const pl of S.planes) {
+      if (!pl.battling || !pl.battleWith || planeProc.has(pl.id)) continue;
+      const kind = pl.battleKind || 'army';
+      const tgt = findPlaneTarget(pl.battleWith, kind);
+      if (!tgt || !atWar(pl.cid, tgt.cid)) {
+        pl.battling = false; pl.battleWith = null; pl.battleKind = null;
+        continue;
+      }
+      planeProc.add(pl.id);
+      if (kind === 'plane') planeProc.add(tgt.id);
+      anyPlaneChanged = true;
+
+      const rate = CONFIG.battleDmg;
+      const pPts = planeStrength(pl);
+      if (kind === 'plane') {
+        const tPts = planeStrength(tgt);
+        const pStronger = pPts >= tPts;
+        const strong = pStronger ? pl : tgt;
+        const weak = pStronger ? tgt : pl;
+        const sPts = pStronger ? pPts : tPts;
+        const wPts = pStronger ? tPts : pPts;
+        weak.hp = Math.max(0, weak.hp - Math.max(0.5, sPts * rate));
+        strong.hp = Math.max(weak.hp <= 0 ? 1 : 0.1, strong.hp - wPts * rate * 0.72);
+        if (weak.hp <= 0.05) {
+          weak.hp = 0;
+          strong.hp = Math.max(1, Math.round(strong.hp));
+          strong.battling = false; strong.battleWith = null; strong.battleKind = null;
+        }
+      } else if (kind === 'army') {
+        planeArmyChanged = true;
+        const aPts = armyStrength(tgt);
+        const pStronger = pPts >= aPts;
+        const sPts = pStronger ? pPts : aPts;
+        const wPts = pStronger ? aPts : pPts;
+        const dmgWeak = Math.max(0.55, sPts * rate);
+        const dmgStrong = wPts * rate * 0.72;
+        if (pStronger) {
+          tgt.inf = Math.max(0, tgt.inf - dmgWeak / (1 + 0.2 * ((tgt.lvl || 1) - 1)));
+          pl.hp = Math.max(tgt.inf <= 0 ? 1 : 0.1, pl.hp - dmgStrong);
+        } else {
+          pl.hp = Math.max(0, pl.hp - dmgWeak);
+          tgt.inf = Math.max(pl.hp <= 0 ? 1 : 0.1, tgt.inf - dmgStrong / (1 + 0.2 * ((tgt.lvl || 1) - 1)));
+        }
+        if (tgt.inf <= 0.05) {
+          tgt.inf = 0;
+          pl.hp = Math.max(1, Math.round(pl.hp));
+          pl.battling = false; pl.battleWith = null; pl.battleKind = null;
+        } else if (pl.hp <= 0.05) {
+          pl.hp = 0;
+          tgt.inf = Math.max(1, Math.round(tgt.inf));
+          tgt.battling = false; tgt.battleWith = null; tgt.battleKind = null;
+        }
+      } else if (kind === 'ship') {
+        const sPts = shipStrength(tgt);
+        if (sPts <= 0) {
+          sunkPlaneShips.add(tgt.id);
+          pl.battling = false; pl.battleWith = null; pl.battleKind = null;
+        } else {
+          const pStronger = pPts >= sPts;
+          const strongPts = pStronger ? pPts : sPts;
+          const weakPts = pStronger ? sPts : pPts;
+          const dmgWeak = Math.max(0.55, strongPts * rate);
+          const dmgStrong = weakPts * rate * 0.72;
+          if (pStronger) {
+            tgt.cargo.inf = Math.max(0, tgt.cargo.inf - dmgWeak / (1 + 0.2 * ((tgt.cargo.lvl || 1) - 1)));
+            pl.hp = Math.max(tgt.cargo.inf <= 0 ? 1 : 0.1, pl.hp - dmgStrong);
+          } else {
+            pl.hp = Math.max(0, pl.hp - dmgWeak);
+            tgt.cargo.inf = Math.max(pl.hp <= 0 ? 1 : 0.1, tgt.cargo.inf - dmgStrong / (1 + 0.2 * ((tgt.cargo.lvl || 1) - 1)));
+          }
+          if (tgt.cargo.inf <= 0.05) {
+            tgt.cargo.inf = 0;
+            sunkPlaneShips.add(tgt.id);
+            pl.hp = Math.max(1, Math.round(pl.hp));
+            pl.battling = false; pl.battleWith = null; pl.battleKind = null;
+          } else if (pl.hp <= 0.05) {
+            pl.hp = 0;
+            tgt.cargo.inf = Math.max(1, Math.round(tgt.cargo.inf));
+            tgt.battling = false; tgt.battleWith = null; tgt.battleKind = null;
+          }
+        }
+      }
+    }
+
+    if (S.planes.some((p) => p.hp <= 0)) {
+      for (const p of S.planes) {
+        if (p.hp <= 0 && p.id === S.selPlane) { S.selPlane = null; S.railMode = 'home'; }
+      }
+      S.planes = S.planes.filter((p) => p.hp > 0);
+      anyPlaneChanged = true;
+      renderHUD(); renderRail();
+    }
+    if (S.armies.some((a) => a.inf <= 0)) {
+      for (const a of S.armies) {
+        if (a.inf <= 0 && a.id === S.selArmy) { S.selArmy = null; S.railMode = 'home'; }
+      }
+      S.armies = S.armies.filter((a) => a.inf > 0);
+      planeArmyChanged = true;
+      renderHUD(); renderRail();
+    }
+    if (sunkPlaneShips.size) {
+      if (S.selShip && sunkPlaneShips.has(S.selShip)) { S.selShip = null; S.railMode = 'home'; }
+      S.ships = S.ships.filter((s) => !sunkPlaneShips.has(s.id));
+      renderShips(); renderHUD(); renderRail();
+    }
+    if (anyPlaneChanged) renderPlanes();
+    if (planeArmyChanged) renderArmies();
   }
 
   /* ---------------- diplomacy & rail ---------------- */
@@ -2989,9 +3971,11 @@
     S.selNation = cid;
     S.selArmy = null;
     S.selShip = null;
+    S.selPlane = null;
     if (prov) { S.selProv = prov; provSel.setAttribute('d', prov.d); }
     renderArmies();
     renderShips();
+    renderPlanes();
     renderRail();
     revealRail();
     return true;
@@ -3001,10 +3985,12 @@
     S.railMode = 'home';
     S.selArmy = null;
     S.selShip = null;
+    S.selPlane = null;
     S.selNation = null;
     clearProvince();
     renderArmies();
     renderShips();
+    renderPlanes();
     renderRail();
   }
 
@@ -3013,9 +3999,11 @@
     S.railMode = 'self';
     S.selArmy = null;
     S.selShip = null;
+    S.selPlane = null;
     S.selNation = S.player;
     renderArmies();
     renderShips();
+    renderPlanes();
     renderRail();
     revealRail();
   }
@@ -3087,6 +4075,11 @@
       if (sh) { renderShipRail(body, sh); return; }
       S.railMode = 'home';
     }
+    if (S.railMode === 'plane') {
+      const pl = S.planes.find((x) => x.id === S.selPlane);
+      if (pl) { renderPlaneRail(body, pl); return; }
+      S.railMode = 'home';
+    }
     if (S.railMode === 'self' && S.player) {
       renderSelfRail(body);
       return;
@@ -3152,29 +4145,88 @@
     toast(`${n.name} disarmed`, 'ok');
   }
 
+  function militaryStrengthOf(cid) {
+    let total = 0;
+    for (const a of S.armies) if (a.cid === cid) total += armyStrength(a);
+    for (const sh of S.ships) if (sh.cid === cid) total += shipStrength(sh);
+    for (const pl of S.planes) if (pl.cid === cid) total += planeStrength(pl);
+    return total;
+  }
+
+  function nationStateSummary(cid) {
+    const hl = homeLeft(cid);
+    const homeLost = clamp(1 - hl.share, 0, 1);
+    const activeWars = [...S.nations.keys()].filter((o) => o !== cid && getRel(cid, o) === 'war' && ownedBy(o) > 0).length;
+    const usableFacts = S.factories.filter((f) => f.cid === cid && f.active && buildingState(f).usable).length;
+    const usableCities = S.cities.filter((c) => c.cid === cid && buildingState(c).usable).length;
+    const milStr = militaryStrengthOf(cid);
+    const ai = S.ai.get(cid);
+    const res = cid === S.player ? S.res : (ai ? ai.res : 0);
+    let poor = homeLost * 0.55;
+    if (milStr < 8) poor += 0.28;
+    else if (milStr < 18) poor += 0.14;
+    if (usableFacts === 0) poor += 0.16;
+    if (usableCities === 0) poor += 0.14;
+    if (res < 25) poor += 0.08;
+    if (activeWars > 1) poor += Math.min(0.25, (activeWars - 1) * 0.14);
+    poor = clamp(poor, 0, 1);
+    return { homeShare: hl.share, homeLost, activeWars, usableFacts, usableCities, milStr, poor };
+  }
+
+  function warCondition(targetId, requesterId) {
+    const stT = nationStateSummary(targetId);
+    const stO = nationStateSummary(requesterId);
+    const capturedFromTarget = stT.homeLost;
+    const capturedFromOther = stO.homeLost;
+    const denom = Math.max(15, stT.milStr + stO.milStr);
+    const strBalance = (stO.milStr - stT.milStr) / denom;
+    const warScore = clamp(
+      capturedFromTarget * 0.85
+      - capturedFromOther * 0.70
+      + strBalance * 0.42
+      + stT.poor * 0.35
+      - stO.poor * 0.18,
+      -0.85,
+      1.25
+    );
+    let label = 'Even';
+    if (stT.poor >= 0.65 || warScore >= 0.75) label = 'Desperate (very poor state)';
+    else if (stT.poor >= 0.38 || warScore >= 0.35) label = 'Struggling (poor state)';
+    else if (warScore <= -0.25) label = 'Winning the war';
+    return {
+      capturedFromTarget,
+      capturedFromOther,
+      strBalance,
+      poor: stT.poor,
+      otherPoor: stO.poor,
+      warScore,
+      label,
+    };
+  }
+
   const TREATIES = [
     {
       id: 'white', name: 'White peace', cost: CONFIG.peacePP,
       note: 'The fighting stops and the land you have taken stays yours.',
-      odds: (sh) => clamp(0.5 + 0.35 * sh, 0.1, 0.95),
+      odds: (ctx) => clamp(0.38 + 0.48 * ctx.warScore + 0.15 * ctx.poor, 0.05, 0.96),
       apply: (cid) => endWar(cid, true),
     },
     {
       id: 'tribute', name: 'Tribute', cost: 20,
       note: 'They pay 200 resources, and their homeland goes back to them.',
-      odds: (sh) => clamp(0.4 + 0.3 * sh, 0.05, 0.9),
+      odds: (ctx) => clamp(0.14 + 0.52 * ctx.warScore + 0.25 * ctx.poor, 0.03, 0.94),
       apply: (cid) => { S.res += 200; returnLand(cid); endWar(cid, false); },
     },
     {
       id: 'disarm', name: 'Disarmament', cost: 30,
       note: 'Their armies lose half their infantry. You keep what you hold.',
-      odds: (sh) => clamp(0.4 + 0.35 * sh, 0.05, 0.9),
+      odds: (ctx) => clamp(0.08 + 0.50 * ctx.warScore + 0.28 * ctx.poor, 0.02, 0.92),
       apply: (cid) => { disarmNation(cid); endWar(cid, true); },
     },
     {
       id: 'annex', name: 'Annex everything', cost: 60,
       note: 'Every territory they own becomes yours — even ones you never marched into.',
-      odds: (sh) => clamp(0.04 + 0.96 * sh, 0.02, 0.97),
+      odds: (ctx) => clamp(0.02 + 0.56 * ctx.warScore + 0.26 * ctx.poor + 0.22 * ctx.capturedFromTarget, 0.01, 0.96),
       apply: (cid) => capitulate(cid, S.player),
     },
   ];
@@ -3183,22 +4235,23 @@
     const n = nation(cid);
     if (!n || cid === S.player) return;
     const isWar = relOf(cid) === 'war';
-    const { share } = homeLeft(cid);
+    const ctx = warCondition(cid, S.player);
+    const heldPct = Math.round(ctx.capturedFromTarget * 100);
     const card = el('div', 'modal-inner treaty-card');
     card.innerHTML = `
       <header class="modal-head">
         <div><p class="eyebrow">Treaty with ${esc(n.name)}</p><h3>What do you demand?</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <p class="modal-sub">You hold ${Math.round(share * 100)}% of ${esc(n.name)}'s homeland. The more of it you hold, the more they sign.</p>
+      <p class="modal-sub">War status: <strong>${esc(ctx.label)}</strong> · You hold ${heldPct}% of ${esc(n.name)}'s homeland. Nations in a poor state are much more likely to accept harsher terms.</p>
       <div class="build-grid treaty-grid">
         ${TREATIES.map((t) => `<button class="build-opt treaty-opt" data-treaty="${t.id}"${isWar ? '' : ' disabled'}>
           <span class="bo-name">${t.name}</span>
-          <span class="bo-cost">${t.cost} PP · ${pct(t.odds(share))} acceptance</span>
+          <span class="bo-cost">${t.cost} PP · ${pct(t.odds(ctx))} acceptance</span>
           <span class="bo-note">${t.note}</span>
         </button>`).join('')}
       </div>
-      <p class="modal-foot">${isWar ? 'A rejected treaty still costs the political power.' : 'Treaties can only be forced while you are at war.'}</p>`;
+      <p class="modal-foot">${isWar ? 'They can accept or decline based on how the war is going. A declined treaty still costs the PP.' : 'Treaties can only be proposed while you are at war.'}</p>`;
     openModal(card);
     card.querySelectorAll('[data-treaty]').forEach((b) => b.addEventListener('click', () => {
       if (!isWar) return;
@@ -3206,12 +4259,13 @@
       if (!t) return;
       if (S.pp < t.cost) { toast(`That treaty costs ${t.cost} political power`, 'warn'); return; }
       S.pp -= t.cost;
-      if (Math.random() < t.odds(share)) {
+      const curCtx = warCondition(cid, S.player);
+      if (Math.random() < t.odds(curCtx)) {
         closeModal();
         t.apply(cid);
       } else {
-        pushLog(`${n.name} rejects your ${t.name.toLowerCase()}`, 'war');
-        toast(`${n.name} rejects the treaty`, 'warn');
+        pushLog(`${n.name} declines your ${t.name.toLowerCase()}`, 'war');
+        toast(`${n.name} declined the treaty`, 'warn');
         renderHUD();
         closeModal();
       }
@@ -3270,7 +4324,7 @@
       reqType: `ally_war:${targetId}`,
       eyebrow: defensive ? 'Ally under attack' : 'Ally declared war',
       title: defensive ? `${tgtN.name} declared war on ${allyN.name}` : `${allyN.name} declared war on ${tgtN.name}`,
-      body: `Your ally ${allyN.name} is at war with ${tgtN.name}. Do you want to help them in the war?`,
+      body: `Your ally ${allyN.name} is at war with ${tgtN.name}. Join them? You do not have to join if you stay out.`,
       actions: [
         {
           label: `Join war vs ${tgtN.name}`,
@@ -3305,13 +4359,28 @@
     const agg = nation(aggressorId);
     const vic = nation(victimId);
     if (!agg || !vic) return;
+    const stAgg = nationStateSummary(aggressorId);
     for (const allyId of S.nations.keys()) {
       if (allyId === aggressorId || allyId === victimId || allyId === S.player) continue;
       if (getRel(victimId, allyId) !== 'ally') continue;
       if (getRel(allyId, aggressorId) !== 'neutral') continue;
-      if (ownedBy(allyId) === 0 || Math.random() > 0.55) continue;
-      setRel(allyId, aggressorId, 'war');
+      if (ownedBy(allyId) === 0) continue;
       const allyN = nation(allyId);
+      const stAlly = nationStateSummary(allyId);
+      const aff = ideoAffinity((allyN || {}).ideo, vic.ideo);
+      // Allies are NOT required to join wars; if in a poor state they most likely stay out
+      let joinOdds = 0.60 + aff * 0.25 - stAlly.poor * 0.72;
+      if (stAlly.activeWars > 0) joinOdds -= 0.28;
+      if (stAlly.milStr < Math.max(8, stAgg.milStr * 0.35)) joinOdds -= 0.22;
+      joinOdds = clamp(joinOdds, 0.04, 0.85);
+      if (Math.random() > joinOdds) {
+        if (victimId === S.player) {
+          pushLog(`${allyN.name} stays out of the war against ${agg.name}${stAlly.poor >= 0.3 ? ' (poor state)' : ''}`, 'diplo');
+          toast(`${allyN.name} declined to join the war`, 'warn');
+        }
+        continue;
+      }
+      setRel(allyId, aggressorId, 'war');
       if (aggressorId === S.player) {
         pushLog(`${allyN.name} honors its alliance with ${vic.name} and declares war on you!`, 'war');
         pushAlert({
@@ -3523,6 +4592,36 @@
     $('#railDeselect').addEventListener('click', homeRail);
   }
 
+  function renderPlaneRail(body, pl) {
+    const n = nation(pl.cid);
+    const p = landAt(pl.lon, pl.lat);
+    const str = Math.round(planeStrength(pl));
+    const box = el('section', 'rail-block sel-army');
+    box.innerHTML = `
+      <div class="rail-mode-bar">
+        <p class="eyebrow">Aircraft menu</p>
+        <button class="btn btn-mini btn-ghost" id="railBack">Command</button>
+      </div>
+      <div class="rail-hero army-hero">
+        <div class="flag-wrap"><img src="${nationFlagUrl(n, 80)}" alt="" data-flag /></div>
+        <div><h2>${esc(pl.name)}</h2><p>${pl.kind === 'fighter' ? 'Fighter Jet' : 'Standard Jet'} · ${esc(p ? p.name : 'over water')}</p></div>
+      </div>
+      <dl class="rail-stats">
+        <div><dt>Strength</dt><dd>${str} pts</dd></div>
+        <div><dt>Speed</dt><dd>${pl.kind === 'fighter' ? 'Very fast' : 'Fast'}</dd></div>
+        <div><dt>Status</dt><dd>${pl.battling ? 'Battling' : pl.moving ? 'Flying' : 'Stationary'}</dd></div>
+        <div><dt>Airspace</dt><dd>${esc(p ? p.name : 'Open water')}</dd></div>
+      </dl>
+      <div class="rail-actions">
+        <button class="btn btn-mini btn-ghost" id="railDeselect">Deselect</button>
+      </div>
+      <p class="rail-note">Right-click anywhere on land or water to fly and stay there, or right-click an enemy troop, plane, or ship to attack.</p>`;
+    body.appendChild(box);
+    box.querySelector('img[data-flag]')?.addEventListener('error', (e) => { e.target.style.visibility = 'hidden'; });
+    $('#railBack').addEventListener('click', homeRail);
+    $('#railDeselect').addEventListener('click', homeRail);
+  }
+
   function renderSelfRail(body) {
     const n = nation(S.player);
     if (!n) return;
@@ -3634,7 +4733,7 @@
     const assets = el('section', 'rail-block');
     assets.appendChild(el('p', 'eyebrow', 'Your assets'));
     const list = el('div', 'asset-list');
-    if (!myCities().length && !myFacts().length && !myDocks().length && !myShips().length && !S.armies.some((a) => a.cid === S.player)) {
+    if (!myCities().length && !myFacts().length && !myUnis().length && !myDocks().length && !myAirbases().length && !myShips().length && !myPlanes().length && !S.armies.some((a) => a.cid === S.player)) {
       list.appendChild(el('p', 'empty', 'Nothing built yet. Factories come first — they make resources.'));
     }
     for (const c of myCities()) {
@@ -3651,11 +4750,26 @@
       row.addEventListener('click', () => openFactory(f));
       list.appendChild(row);
     }
+    for (const u of myUnis()) {
+      const st = buildingState(u);
+      const row = el('button', 'asset-row');
+      row.innerHTML = `<span class="ai uni${u.active && st.usable ? ' on' : ''}"></span><span class="an">${esc(u.name)}</span><span class="av${st.usable ? '' : ' rel-war'}">U${u.level}${!st.usable ? ' · occupied' : u.active ? ` · ${uniRateOf(u)}/30s` : ' · paused'}</span>`;
+      row.addEventListener('click', () => openUniversity(u));
+      list.appendChild(row);
+    }
     for (const d of myDocks()) {
       const st = buildingState(d);
       const row = el('button', 'asset-row');
       row.innerHTML = `<span class="ai dock"></span><span class="an">${esc(d.name)}</span><span class="av${st.usable ? '' : ' rel-war'}">${st.usable ? 'dock' : 'occupied'}</span>`;
       row.addEventListener('click', () => openDock(d));
+      list.appendChild(row);
+    }
+    for (const ab of myAirbases()) {
+      const st = buildingState(ab);
+      const nk = S.nukes.filter((k) => k.cid === S.player && k.baseId === ab.id).length;
+      const row = el('button', 'asset-row');
+      row.innerHTML = `<span class="ai airbase"></span><span class="an">${esc(ab.name)}</span><span class="av${st.usable ? '' : ' rel-war'}">${!st.usable ? 'occupied' : nk ? `${nk} nuke${nk > 1 ? 's' : ''}` : 'airbase'}</span>`;
+      row.addEventListener('click', () => openAirbase(ab));
       list.appendChild(row);
     }
     for (const a of S.armies.filter((x) => x.cid === S.player)) {
@@ -3670,6 +4784,12 @@
       const row = el('button', 'asset-row');
       row.innerHTML = `<span class="ai ship${hasCargo ? ' loaded' : ''}"></span><span class="an">${esc(sh.name)}</span><span class="av">${hasCargo ? `${fmt(sh.cargo.inf)} aboard` : 'empty'}</span>`;
       row.addEventListener('click', () => selectShip(sh));
+      list.appendChild(row);
+    }
+    for (const pl of myPlanes()) {
+      const row = el('button', 'asset-row');
+      row.innerHTML = `<span class="ai plane"></span><span class="an">${esc(pl.name)}</span><span class="av">${Math.round(pl.hp)} pts</span>`;
+      row.addEventListener('click', () => selectPlane(pl));
       list.appendChild(row);
     }
     assets.appendChild(list);
@@ -3819,15 +4939,45 @@
 
     const cities = S.cities.filter((c) => c.cid === cid);
     const facts = S.factories.filter((f) => f.cid === cid);
+    const unis = S.universities.filter((u) => u.cid === cid);
     const docks = S.docks.filter((d) => d.cid === cid);
+    const airbases = S.airbases.filter((ab) => ab.cid === cid);
     const usableCities = cities.filter((c) => buildingState(c).usable);
     const usableFacts = facts.filter((f) => buildingState(f).usable);
+    const usableUnis = unis.filter((u) => buildingState(u).usable);
     const usableDocks = docks.filter((d) => buildingState(d).usable);
+    const usableAirbases = airbases.filter((ab) => buildingState(ab).usable);
     const armies = S.armies.filter((a) => a.cid === cid);
     const ships = S.ships.filter((s) => s.cid === cid);
+    const planes = S.planes.filter((pl) => pl.cid === cid);
     const n = nation(cid);
     const myWars = [...S.nations.keys()].filter((other) => other !== cid && getRel(cid, other) === 'war' && ownedBy(other) > 0);
     const coastalOwned = owned.filter((p) => getProvCoast(p).length > 0);
+
+    if (!ai.research) {
+      ai.research = { freedom: true, factory6: !!ai.research6, uni6: false, docks: false, airbase: false, fighter: false, nuke: false };
+    }
+    // Spend AI RP earned from Universities in priority order
+    if (!ai.research.docks && coastalOwned.length > 0 && ai.rp >= CONFIG.docksRP) {
+      ai.rp -= CONFIG.docksRP;
+      ai.research.docks = true;
+    } else if (!ai.research.factory6 && ai.rp >= CONFIG.lvl6RP) {
+      ai.rp -= CONFIG.lvl6RP;
+      ai.research.factory6 = true;
+      ai.research6 = true;
+    } else if (!ai.research.uni6 && ai.rp >= CONFIG.uniLvl6RP) {
+      ai.rp -= CONFIG.uniLvl6RP;
+      ai.research.uni6 = true;
+    } else if (!ai.research.airbase && ai.rp >= CONFIG.airbaseRP) {
+      ai.rp -= CONFIG.airbaseRP;
+      ai.research.airbase = true;
+    } else if (ai.research.airbase && !ai.research.fighter && ai.rp >= CONFIG.fighterRP) {
+      ai.rp -= CONFIG.fighterRP;
+      ai.research.fighter = true;
+    } else if (ai.research.airbase && !ai.research.nuke && ai.rp >= CONFIG.nukeRP) {
+      ai.rp -= CONFIG.nukeRP;
+      ai.research.nuke = true;
+    }
 
     let needPaint = false;
     let acted = false; // realistic pace: at most 1 build, upgrade, or recruitment action per think step
@@ -3837,7 +4987,7 @@
     if (!acted && ai.res >= CONFIG.factoryCost && (facts.length === 0 || (usableCities.length >= 1 && facts.length < maxFacts && ai.res >= 110 && Math.random() < 0.45))) {
       const p = owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
-      const near = [...S.cities, ...S.factories, ...S.docks].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
+      const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
       if (!near) {
         ai.res -= CONFIG.factoryCost;
         const f = { id: `f${S.seq++}`, cid, name: `Factory ${facts.length + 1}`, lon, lat, level: 1, active: true, provId: p.pid };
@@ -3854,7 +5004,7 @@
     if (!acted && ai.res >= CONFIG.cityCost && facts.length >= 1 && cities.length < maxCities) {
       const p = owned.find((q) => q.capital) || owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
-      const near = [...S.cities, ...S.factories, ...S.docks].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
+      const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
       if (!near) {
         ai.res -= CONFIG.cityCost;
         const c = { id: `c${S.seq++}`, cid, name: defaultCityName(p), lon, lat, provId: p.pid };
@@ -3866,17 +5016,43 @@
       }
     }
 
+    // 2b. Build Universities to earn RP and upgrade them
+    const maxUnis = owned.length >= 10 ? 2 : 1;
+    if (!acted && facts.length >= 1 && cities.length >= 1 && unis.length < maxUnis && ai.res >= CONFIG.uniCost + 25 && Math.random() < 0.35) {
+      const p = owned[Math.floor(Math.random() * owned.length)];
+      const [lon, lat] = spawnPointInProvince(p, p.center);
+      const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
+      if (!near) {
+        ai.res -= CONFIG.uniCost;
+        const u = { id: `u${S.seq++}`, cid, name: `${p.name} University`, lon, lat, level: 1, active: true, acc: 0, provId: p.pid };
+        S.universities.push(u);
+        unis.push(u);
+        usableUnis.push(u);
+        needPaint = true;
+        acted = true;
+      }
+    }
+    if (!acted && usableUnis.length > 0 && Math.random() < 0.32) {
+      const upU = usableUnis.find((u) => u.level < 5 || (u.level === 5 && ai.research.uni6));
+      if (upU) {
+        const next = upU.level + 1;
+        const cost = CONFIG.uniUpCost[next];
+        if (cost && ai.res >= cost + 35) {
+          ai.res -= cost;
+          upU.level = next;
+          needPaint = true;
+          acted = true;
+        }
+      }
+    }
+
     // 3. Upgrade an existing usable factory when prosperous
     if (!acted && usableFacts.length > 0 && cities.length > 0 && Math.random() < 0.45) {
-      const upTarget = usableFacts.find((f) => f.level < 6 && (f.level < 5 || ai.research6 || ai.rp >= CONFIG.lvl6RP));
+      const upTarget = usableFacts.find((f) => f.level < 5 || (f.level === 5 && ai.research.factory6));
       if (upTarget) {
         const next = upTarget.level + 1;
-        if (next === 6 && !ai.research6 && ai.rp >= CONFIG.lvl6RP) {
-          ai.rp -= CONFIG.lvl6RP;
-          ai.research6 = true;
-        }
         const cost = CONFIG.upCost[next];
-        if (cost && ai.res >= cost + 35 && (next < 6 || ai.research6)) {
+        if (cost && ai.res >= cost + 35) {
           ai.res -= cost;
           upTarget.level = next;
           needPaint = true;
@@ -3885,14 +5061,14 @@
       }
     }
 
-    // 4. Build a dock on coast & recruit navy (ships)
+    // 4. Build a dock on coast (requires Docks research) & recruit navy (ships)
     const wantDocks = coastalOwned.length >= 8 ? 2 : 1;
-    if (!acted && cities.length >= 1 && facts.length >= 1 && coastalOwned.length > 0 && docks.length < wantDocks && ai.res >= CONFIG.dockCost + (docks.length ? 90 : 25) && Math.random() < (docks.length ? 0.14 : 0.34)) {
+    if (!acted && ai.research.docks && cities.length >= 1 && facts.length >= 1 && coastalOwned.length > 0 && docks.length < wantDocks && ai.res >= CONFIG.dockCost + (docks.length ? 90 : 25) && Math.random() < (docks.length ? 0.14 : 0.34)) {
       const p = coastalOwned[Math.floor(Math.random() * coastalOwned.length)];
       const coast = getProvCoast(p);
       if (coast.length) {
         const pt = coast[Math.floor(Math.random() * coast.length)];
-        const near = [...S.cities, ...S.factories, ...S.docks].some((o) => dist(o.lon, o.lat, pt.shore[0], pt.shore[1]) < 0.6);
+        const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, pt.shore[0], pt.shore[1]) < 0.6);
         if (!near) {
           ai.res -= CONFIG.dockCost;
           const d = {
@@ -3918,6 +5094,36 @@
       ships.push(ship);
       needPaint = true;
       acted = true;
+    }
+
+    // 4b. Build Airbase (if researched) & recruit Jets / Fighter Jets
+    if (!acted && ai.research.airbase && airbases.length < 1 && ai.res >= CONFIG.airbaseCost + 30 && Math.random() < 0.3) {
+      const p = owned[Math.floor(Math.random() * owned.length)];
+      const [lon, lat] = spawnPointInProvince(p, p.center);
+      const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.6);
+      if (!near) {
+        ai.res -= CONFIG.airbaseCost;
+        const ab = { id: `ab${S.seq++}`, cid, name: `${p.name} Airbase`, lon, lat, provId: p.pid };
+        S.airbases.push(ab);
+        airbases.push(ab);
+        usableAirbases.push(ab);
+        needPaint = true;
+        acted = true;
+      }
+    }
+    if (!acted && usableAirbases.length > 0 && planes.length < 2 && Math.random() < 0.35) {
+      const ab = usableAirbases[0];
+      if (ai.research.fighter && ai.res >= CONFIG.fighterCost + 25) {
+        ai.res -= CONFIG.fighterCost;
+        planes.push(spawnPlane(ab, 'fighter'));
+        needPaint = true;
+        acted = true;
+      } else if (ai.res >= CONFIG.jetCost + 20) {
+        ai.res -= CONFIG.jetCost;
+        planes.push(spawnPlane(ab, 'jet'));
+        needPaint = true;
+        acted = true;
+      }
     }
 
     // 5. Gradually recruit infantry ONLY at usable cities (not locked out by active war occupation)
@@ -4062,9 +5268,10 @@
       const pRel = getRel(cid, S.player);
       const isNb = S.neighbours.has(cid);
       const aff = ideoAffinity(n.ideo, playerIdeo());
-      if (pRel === 'war' && (homeLeft(cid).share < 0.72 || infOf(cid) * 1.4 < Math.max(10, infOf(S.player)))) {
-        if (Math.random() < 0.28) {
-          const trib = ai.res >= 120 ? 100 : 0;
+      const wcP = warCondition(cid, S.player);
+      if (pRel === 'war' && (wcP.warScore > 0.25 || wcP.poor > 0.35)) {
+        if (Math.random() < clamp(0.18 + wcP.poor * 0.35, 0.15, 0.5)) {
+          const trib = wcP.poor >= 0.55 && ai.res >= 120 ? 150 : ai.res >= 100 ? 100 : 0;
           ai.reqCooldown = nowSec + 110 + Math.random() * 90;
           S.nextReqAt = nowSec + 35;
           pushAlert({
@@ -4219,22 +5426,57 @@
         }
       }
 
-      // AI peace check if AI-vs-AI war drags on and one side is exhausted
-      if (targetCid !== S.player && Math.random() < 0.04 && infOf(cid) === 0 && homeLeft(cid).share < 0.5) {
-        setRel(cid, targetCid, 'neutral');
-        for (const p of S.provs) {
-          if ((p.owner === cid && (p.cid === targetCid || p.takenFrom === targetCid))
-            || (p.owner === targetCid && (p.cid === cid || p.takenFrom === cid))) {
-            p.annexed = true;
-            p.takenFrom = null;
-            syncBuildingsInProvince(p);
-            paintOwner(p);
-            resolveBorderRegion(p);
+      // AI air strikes with idle planes
+      for (const pl of planes) {
+        if (pl.moving || pl.battling) continue;
+        const ePlanes = S.planes.filter((x) => myWars.includes(x.cid) && x.hp > 0);
+        const eArmies = S.armies.filter((x) => myWars.includes(x.cid) && x.inf > 0);
+        if (ePlanes.length) {
+          ePlanes.sort((x, y) => dist(pl.lon, pl.lat, x.lon, x.lat) - dist(pl.lon, pl.lat, y.lon, y.lat));
+          if (dist(pl.lon, pl.lat, ePlanes[0].lon, ePlanes[0].lat) < 40) {
+            orderAttackWithPlane(pl, ePlanes[0], 'plane');
+            continue;
           }
         }
-        rebuildBorders();
-        renderAssets();
-        pushLog(`${n.name} and ${nation(targetCid).name} sign white peace`, 'diplo');
+        if (eArmies.length) {
+          eArmies.sort((x, y) => dist(pl.lon, pl.lat, x.lon, x.lat) - dist(pl.lon, pl.lat, y.lon, y.lat));
+          if (dist(pl.lon, pl.lat, eArmies[0].lon, eArmies[0].lat) < 40) {
+            orderAttackWithPlane(pl, eArmies[0], 'army');
+          }
+        }
+      }
+
+      // AI-vs-AI peace treaties: losing / poor-state countries propose peace, winner can accept or decline
+      if (targetCid !== S.player) {
+        const wc = warCondition(cid, targetCid);
+        if ((wc.poor >= 0.38 || wc.warScore >= 0.45) && Math.random() < 0.08) {
+          const rev = warCondition(targetCid, cid);
+          // Winner declines if dominating & healthy, accepts if tired/in poor state or already gained enough
+          const acceptOdds = clamp(0.28 + rev.poor * 0.52 + (wc.capturedFromTarget >= 0.5 ? 0.30 : 0) - Math.max(0, -rev.warScore) * 0.25, 0.08, 0.92);
+          if (Math.random() < acceptOdds) {
+            const targAi = S.ai.get(targetCid);
+            let paid = 0;
+            if (wc.poor >= 0.55 && ai.res >= 80 && targAi) {
+              paid = Math.min(120, Math.floor(ai.res * 0.5));
+              ai.res -= paid;
+              targAi.res += paid;
+            }
+            setRel(cid, targetCid, 'neutral');
+            for (const p of S.provs) {
+              if ((p.owner === cid && (p.cid === targetCid || p.takenFrom === targetCid))
+                || (p.owner === targetCid && (p.cid === cid || p.takenFrom === cid))) {
+                p.annexed = true;
+                p.takenFrom = null;
+                syncBuildingsInProvince(p);
+                paintOwner(p);
+                resolveBorderRegion(p);
+              }
+            }
+            rebuildBorders();
+            renderAssets();
+            pushLog(`${n.name} and ${nation(targetCid).name} sign peace${paid ? ` (${paid} res tribute)` : ''}`, 'diplo');
+          }
+        }
       }
     } else if (coastalOwned.length > 0) {
       // Peace time: return loaded AI ships to friendly shores so troops disembark
@@ -4387,13 +5629,11 @@
     if (S.phase !== 'play') return;
     const nowSec = (Date.now() - S.startedAt) / 1000;
 
-    // 1. Update AI PP/RP
+    // 1. Update AI PP (RP is produced strictly by Universities)
     for (const [cid, ai] of S.ai) {
       if (cid === S.player) continue;
       ai.ppAcc += 1;
-      ai.rpAcc += 1;
       while (ai.ppAcc >= CONFIG.ppEvery) { ai.ppAcc -= CONFIG.ppEvery; ai.pp += 1; }
-      while (ai.rpAcc >= CONFIG.rpEvery) { ai.rpAcc -= CONFIG.rpEvery; ai.rp += 1; }
     }
 
     // 2. Staggered AI decisions at realistic pace
@@ -4454,14 +5694,21 @@
     S.choicesRefreshAt = CONFIG.choicesEvery;
     S.nextRebelCheck = 25;
     S.research6 = false;
+    S.research = { freedom: true, factory6: false, uni6: false, docks: false, airbase: false, fighter: false, nuke: false };
     S.startedAt = Date.now();
     S.ppAcc = 0;
     S.rpAcc = 0;
     S.cities = [];
     S.factories = [];
+    S.universities = [];
     S.docks = [];
+    S.airbases = [];
     S.armies = [];
     S.ships = [];
+    S.planes = [];
+    S.nukes = [];
+    S.missiles = [];
+    S.blasts = [];
     S.rel = new Map();
     S.pairRel = new Map();
     S.passage = new Set();
@@ -4471,6 +5718,7 @@
     S.ai = new Map();
     armyNodes.clear();
     shipNodes.clear();
+    planeNodes.clear();
 
     for (const n of S.nations.values()) {
       S.rel.set(n.id, 'neutral');
@@ -4482,6 +5730,7 @@
           ppAcc: 0,
           rpAcc: 0,
           research6: false,
+          research: { freedom: true, factory6: false, uni6: false, docks: false, airbase: false, fighter: false, nuke: false },
           nextThink: 14 + Math.random() * 46,
           warCooldown: 0,
           allyCooldown: 45 + Math.random() * 90,
@@ -4494,10 +5743,13 @@
 
     S.selArmy = null;
     S.selShip = null;
+    S.selPlane = null;
     S.selProv = null;
     S.selNation = null;
     S.giveTo = null;
-    document.body.classList.remove('giving');
+    S.buildKind = null;
+    S.nukeMode = false;
+    document.body.classList.remove('giving', 'nuke-mode');
     S.railMode = 'home';
     provSel.setAttribute('d', '');
     for (const p of S.provs) { p.owner = p.cid; p.annexed = false; p.takenFrom = null; }
@@ -4529,6 +5781,8 @@
     });
     $('#startGame').addEventListener('click', startGame);
     $('#buildBtn').addEventListener('click', openBuild);
+    $('#researchBtn')?.addEventListener('click', openResearchTree);
+    $('#nukeBtn')?.addEventListener('click', toggleNukeMode);
     $('#flagWrap').addEventListener('click', () => { if (S.phase === 'play') selfRail(); });
     mapSvg.addEventListener('click', onMapClick);
     mapSvg.addEventListener('contextmenu', onMapContext);
@@ -4538,6 +5792,7 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (S.giveTo) cancelGive();
+        else if (S.nukeMode) cancelNuke();
         else if (S.buildKind) cancelBuild();
         else if (!$('#modal').hidden) closeModal();
       }
@@ -4581,10 +5836,24 @@
       }
       if (gained) S.res += (gained * pMult) / 10;
 
+      for (const u of S.universities) {
+        if (!u.active || !buildingState(u).usable) continue;
+        u.acc = (u.acc || 0) + 1;
+        if (u.acc >= CONFIG.uniEvery) {
+          u.acc = 0;
+          const amt = uniRateOf(u);
+          if (u.cid === S.player) {
+            S.rp += amt;
+            fxGain(u.lon, u.lat, `+${amt} RP`);
+          } else {
+            const ai = S.ai.get(u.cid);
+            if (ai) ai.rp += amt;
+          }
+        }
+      }
+
       S.ppAcc += 1;
-      S.rpAcc += 1;
       while (S.ppAcc >= CONFIG.ppEvery) { S.ppAcc -= CONFIG.ppEvery; S.pp += 1; }
-      while (S.rpAcc >= CONFIG.rpEvery) { S.rpAcc -= CONFIG.rpEvery; S.rp += 1; }
 
       if (nowSec >= (S.choicesRefreshAt || 0)) {
         refreshPoliticalChoices(nowSec);
@@ -4602,11 +5871,13 @@
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
       window.__AOW = {
-        S, CONFIG, IDEOLOGIES, POLITICAL_CHOICES, ideoAffinity, ideologyColor, nationFlagUrl, nationNameForIdeo,
-        landAt, findPath, findSeaPath, findNearestOwnedCoast, openBuild, openFactory, openCity, openDock,
-        buildingProv, buildingState, syncBuildingsInProvince,
+        S, CONFIG, IDEOLOGIES, POLITICAL_CHOICES, RESEARCH_TREE, TREATIES, ideoAffinity, ideologyColor, nationFlagUrl, nationNameForIdeo,
+        landAt, findPath, findSeaPath, findNearestOwnedCoast, openBuild, openResearchTree, openFactory, openUniversity, openCity, openDock, openAirbase,
+        buildingProv, buildingState, syncBuildingsInProvince, hasResearch, unlockResearch, uniRateOf, totalRPRate,
+        militaryStrengthOf, nationStateSummary, warCondition,
         startGame, selectNation, march, sailShip, orderMove, orderAttackArmy, orderAttackShip, orderEmbark,
-        orderShipToLand, renderHUD, paint, selectArmy, selectShip, selectProvince, openNationRail, homeRail,
+        orderShipToLand, orderPlaneFly, orderAttackWithPlane, spawnPlane, toggleNukeMode, cancelNuke, launchNuke, onNukeImpact,
+        renderHUD, paint, selectArmy, selectShip, selectPlane, selectProvince, openNationRail, homeRail,
         selfRail, setIdeology, openTreaty, startGive, giveProvince, capitulate, homeLeft, claimProvince,
         endWar, returnLand, resolveBattles, spawnInfantry, spawnShip, armyProv, renderRail, rebuildBorders,
         rebuildOutlines, notifyAllyWarDeclaration, callDefensiveAllies,
