@@ -5867,6 +5867,10 @@
     // assignments: { playerId: nationCid }
     S.playerAssignments = { ...assignments };
     S.remotePlayers = {};
+    const playerOrder = Object.keys(assignments).sort();
+    const playerSlot = Math.max(0, playerOrder.indexOf(S.myId));
+    // Reserve a deterministic ID range per player so simultaneous builds/recruits never collide.
+    S.seq = (playerSlot + 1) * 100000 + 1;
     const myCid = assignments[S.myId];
     if (!myCid) {
       alert('You did not claim a nation in time.');
@@ -6068,7 +6072,6 @@
       if (!Array.isArray(S[name]) || !Array.isArray(incoming)) continue;
       S[name] = S[name].filter((item) => item.cid !== cid).concat(hydrateSyncEntities(incoming));
     }
-    S.seq = Math.max(S.seq || 1, Number(payload.seq) || 1);
     paint();
     rebuildBorders();
     recomputeNeighbours();
@@ -6115,7 +6118,6 @@
     if (Array.isArray(world.passage)) S.passage = new Set(world.passage);
     if (Array.isArray(world.aiPassage)) S.aiPassage = new Set(world.aiPassage);
     S.remotePlayers = world.remotePlayers || {};
-    S.seq = Math.max(S.seq || 1, Number(world.seq) || 1);
     S.phase = 'play';
     paint();
     rebuildBorders();
