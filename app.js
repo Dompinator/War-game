@@ -3131,7 +3131,12 @@
 
   function orderMove(a, lon, lat) {
     if (S.multiplayer) {
-      mpRequest("command", { type: "move_army", payload: { armyId: a.id, lon, lat } }).then(() => { mpLastVersion = -1; pollMultiplayer(); }).catch(e => toast(e.message, "warn"));
+      const serverDest = landAt(lon, lat);
+      if (!serverDest) { toast("That is water — armies march on land", "warn"); return; }
+      if (!canCrossProvince(S.player, serverDest)) { toast("You need passage or a war declaration to enter that territory", "warn"); return; }
+      mpRequest("command", { type: "move_army", payload: { armyId: a.id, lon, lat } })
+        .then(() => { mpLastVersion = -1; pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
       return;
     }
     const dest = landAt(lon, lat);
