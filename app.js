@@ -162,6 +162,11 @@
     // Host-owned combat outcomes must never be rolled back by delayed client snapshots.
     hostCombatAuthority: new Set(),
     hostDeadEntities: new Set(),
+    // Monotonic network revisions prevent delayed Realtime packets rolling state backwards.
+    playerSyncSeq: 0,
+    remotePlayerSyncSeq: {},
+    worldSyncSeq: 0,
+    lastWorldSyncSeq: 0,
   };
 
   const mapSvg = $('#map');
@@ -6027,6 +6032,7 @@
       id: S.myId,
       cid,
       sentAt: Date.now(),
+      syncSeq: ++S.playerSyncSeq,
       player: {
         res: S.res, rp: S.rp, pp: S.pp, productivity: S.productivity,
         research6: S.research6, research: S.research,
@@ -6059,6 +6065,10 @@
     // A room member may only publish state for the nation assigned to their presence ID.
     if (!S.isHost || !payload || !S.playerAssignments ||
         S.playerAssignments[payload.id] !== payload.cid || !payload.entities) return;
+    const lastSeq = S.remotePlayerSyncSeq[payload.id] || 0;
+    const incomingSeq = Number(payload.syncSeq) || 0;
+    if (!incomingSeq || incomingSeq <= lastSeq) return;
+    S.remotePlayerSyncSeq[payload.id] = incomingSeq;
     const cid = payload.cid;
     S.remotePlayers = S.remotePlayers || {};
     S.remotePlayers[cid] = { ...(payload.player || {}), passage: payload.player?.passage || [], aiPassage: payload.player?.aiPassage || [] };
@@ -6122,6 +6132,9 @@
 
   function applyRemoteState(payload) {
     if (!payload || payload.phase !== 'play' || !payload.world) return;
+    const incomingSeq = Number(payload.world.syncSeq) || 0;
+    if (!incomingSeq || incomingSeq <= S.lastWorldSyncSeq) return;
+    S.lastWorldSyncSeq = incomingSeq;
     const world = payload.world;
     if (Array.isArray(world.provinces)) {
       for (const data of world.provinces) {
@@ -6186,6 +6199,7 @@
           blasts: serializeSyncEntities(S.blasts),
           pairRel: [...S.pairRel], ai: [...S.ai], passage: [...S.passage],
           aiPassage: [...S.aiPassage], remotePlayers: S.remotePlayers || {}, seq: S.seq,
+          syncSeq: ++S.worldSyncSeq,
         },
       },
     });
