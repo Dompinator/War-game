@@ -6013,7 +6013,7 @@
     }
     for (const data of payload.provinces || []) {
       const p = S.byId.get(data.pid);
-      if (!p || (p.cid !== cid && p.owner !== cid)) continue;
+      if (!p) continue;
       p.owner = data.owner;
       p.annexed = !!data.annexed;
       p.takenFrom = data.takenFrom || null;
@@ -6044,7 +6044,7 @@
     const world = payload.world;
     if (Array.isArray(world.provinces)) {
       for (const data of world.provinces) {
-        const p = S.byId.get(data.id);
+        const p = S.byId.get(data.pid);
         if (!p) continue;
         p.owner = data.owner;
         p.annexed = !!data.annexed;
