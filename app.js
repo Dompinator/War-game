@@ -6368,11 +6368,14 @@
         if (tm) tm.textContent = `Refreshes in ${fmtCountdown(Math.ceil((S.choicesRefreshAt || 0) - nowSec))}`;
       }
 
+      // Every human player owns their own rebellion/economic decisions.
+      // The host alone runs shared AI decisions and resolves combat outcomes.
+      // Rebellion ownership changes are included in that player's next province snapshot.
       if (!S.multiplayer || S.isHost) {
-        tickRebellions(nowSec);
         tickAI();
         resolveBattles();
       }
+      tickRebellions(nowSec);
       renderHUD();
       updateClock();
     }, 1000);
