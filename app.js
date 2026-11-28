@@ -207,6 +207,7 @@
   let mpLastBuildingsJson = "";
   let mpVisualFrame = 0;
   let mpLastSnapshotAt = 0;
+  let mpPollInFlight = false;
 
   function scheduleMultiplayerUnitAnimation() {
     if (mpVisualFrame) return;
@@ -337,6 +338,8 @@
     document.body.classList.remove('setup-open');
   }
   async function pollMultiplayer() {
+    if (mpPollInFlight) return;
+    mpPollInFlight = true;
     try {
       const now = Date.now();
       if (!mpLastLobbyAt || now - mpLastLobbyAt >= 5000) {
@@ -350,6 +353,7 @@
       if (S.pick && !S.player) S.player = S.pick;
       if (snap.version !== mpLastVersion) applyServerWorld(snap.state, Number(snap.version));
     } catch (e) { console.warn("Multiplayer poll:", e.message); }
+    finally { mpPollInFlight = false; }
   }
   async function startServerGame() {
     if (!S.pick) { toast("Choose a nation first", "warn"); return; }
@@ -6151,7 +6155,7 @@
     setHint(isHost ? `Room ${code} created — share the code and choose a nation.` : `Joined room ${code}. Choose a nation.`, true);
     if (mpPollTimer) clearInterval(mpPollTimer);
     await pollMultiplayer();
-    mpPollTimer = setInterval(pollMultiplayer, 300);
+    mpPollTimer = setInterval(pollMultiplayer, 500);
   }
 
   function updateLobby(players) {
