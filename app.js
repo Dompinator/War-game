@@ -203,14 +203,26 @@
   let mpPollTimer = null;
   let mpLastVersion = -1;
   async function mpRequest(action, data = {}) {
-    const response = await fetch(SUPABASE_URL + "/functions/v1/war-game-api", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY, ...(mpSessionToken ? { "Authorization": "Bearer " + mpSessionToken } : {}) },
-      body: JSON.stringify({ action, ...data })
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "Multiplayer server request failed");
-    return result;
+    const maxConflictRetries = action === "command" ? 8 : 0;
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(SUPABASE_URL + "/functions/v1/war-game-api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "apikey": SUPABASE_KEY, ...(mpSessionToken ? { "Authorization": "Bearer " + mpSessionToken } : {}) },
+        body: JSON.stringify({ action, ...data })
+      });
+      const result = await response.json().catch(() => ({}));
+      // A 409 here means the server's compare-and-swap lost a race with a world tick
+      // or another player's command. The rejected write changed nothing, so safely
+      // re-submit the same intent after a short jittered delay.
+      if (response.status === 409 && action === "command" && attempt < maxConflictRetries &&
+          /Another player changed the world at the same time/i.test(result.error || "")) {
+        const delay = Math.min(900, 90 * (attempt + 1)) + Math.floor(Math.random() * 90);
+        await new Promise(resolve => setTimeout(resolve, delay));
+        continue;
+      }
+      if (!response.ok) throw new Error(result.error || "Multiplayer server request failed");
+      return result;
+    }
   }
   function applyServerWorld(state, version) {
     if (!state || state.phase !== "running" || version < mpLastVersion) return;
