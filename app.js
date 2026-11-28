@@ -3545,6 +3545,7 @@
     renderHUD();
     if (from && ownedBy(from.id) === 0) { capitulate(from.id, cid); return; }
     if (S.railMode === 'nation' || S.railMode === 'home' || S.railMode === 'self') renderRail();
+    if (S.multiplayer && S.isHost) broadcastState();
   }
 
   /** losing your last territory ends the war: the winner keeps everything */
@@ -5615,6 +5616,7 @@
         { label: 'Dismiss', cls: 'btn-ghost', dismiss: true },
       ],
     });
+    if (S.multiplayer && S.isHost) broadcastState();
     return true;
   }
 
@@ -6093,19 +6095,25 @@
         }
       }
     }
+    let territoryChanged = false;
     for (const data of payload.provinces || []) {
       const p = S.byId.get(data.pid);
-      if (!p) continue;
-      // A player may only update a province that the host still considers
-      // theirs. Captures of enemy land are resolved by the host's own army
-      // simulation; accepting "data.owner === cid" here lets two players
-      // repeatedly overwrite each other's simultaneous captures.
-      // This also lets a player report a rebellion/land transfer away from
-      // their currently-held province, while stale packets cannot reclaim land.
+      if (!p || !nation(data.owner)) continue;
+      // Only the nation that currently owns a province may submit a change
+      // away from that ownership. This permits legitimate local actions such
+      // as rebellion, cession and annexation, while stale packets cannot
+      // reclaim land already captured by another nation.
       if (p.owner !== cid) continue;
-      p.owner = data.owner;
-      p.annexed = !!data.annexed;
-      p.takenFrom = data.takenFrom || null;
+      const nextOwner = data.owner;
+      const nextAnnexed = !!data.annexed;
+      const nextTakenFrom = data.takenFrom || null;
+      if (p.owner === nextOwner && p.annexed === nextAnnexed && p.takenFrom === nextTakenFrom) continue;
+      p.owner = nextOwner;
+      p.annexed = nextAnnexed;
+      p.takenFrom = nextTakenFrom;
+      if (p.annexed) syncBuildingsInProvince(p, true);
+      paintOwner(p);
+      territoryChanged = true;
     }
     for (const [key, value] of payload.pairRel || []) S.pairRel.set(key, value);
     for (const [name, incoming] of Object.entries(payload.entities)) {
@@ -6152,10 +6160,13 @@
     }
     paint();
     rebuildBorders();
+    if (territoryChanged) rebuildOutlines();
     recomputeNeighbours();
     renderAssets();
     renderHUD();
     renderRail();
+    // Immediately distribute accepted ownership changes to every room member.
+    if (territoryChanged) broadcastState();
   }
 
   function applyRemoteCommand(payload) {
