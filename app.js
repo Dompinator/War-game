@@ -2422,6 +2422,13 @@
     if (!canUse) return;
 
     $('#factToggle').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "set_building_active", payload: { buildingId: f.id, active: !f.active } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.factories.find(x => x.id === f.id); if (updated) openFactory(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (!buildingState(f).usable) { openFactory(f, fresh); return; }
       f.active = !f.active;
       pushLog(`${f.name} ${f.active ? 'activated' : 'deactivated'}`, f.active ? 'gain' : 'turn');
@@ -2431,6 +2438,13 @@
 
     const up = $('#factUp');
     if (up) up.addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "upgrade_building", payload: { buildingId: f.id } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.factories.find(x => x.id === f.id); if (updated) openFactory(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (f.cid !== S.player || !buildingState(f).usable) return;
       if (S.res < cost) { toast(`Upgrading needs ${cost} resources`, 'warn'); return; }
       S.res -= cost;
@@ -2487,6 +2501,13 @@
     openModal(card);
     if (!canUse) return;
     $('#uniToggle').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "set_building_active", payload: { buildingId: u.id, active: !u.active } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.universities.find(x => x.id === u.id); if (updated) openUniversity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (!buildingState(u).usable) { openUniversity(u, fresh); return; }
       u.active = !u.active;
       paint(); renderHUD(); renderRail();
@@ -2494,6 +2515,13 @@
     });
     const up = $('#uniUp');
     if (up) up.addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "upgrade_building", payload: { buildingId: u.id } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.universities.find(x => x.id === u.id); if (updated) openUniversity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (u.cid !== S.player || !buildingState(u).usable) return;
       if (S.res < cost) { toast(`Upgrading needs ${cost} resources`, 'warn'); return; }
       S.res -= cost;
