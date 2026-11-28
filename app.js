@@ -4316,6 +4316,12 @@
 
   /* ---------------- treaties & land grants ---------------- */
   function endWar(cid, keepClaims) {
+    if (S.multiplayer) {
+      mpRequest("command", { type:"end_war", payload:{ targetNation:cid, keepClaims:!!keepClaims } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return;
+    }
     const n = nation(cid);
     setRel(S.player, cid, 'neutral');
     if (keepClaims) {
@@ -4336,6 +4342,12 @@
   }
 
   function returnLand(cid) {
+    if (S.multiplayer) {
+      mpRequest("command", { type:"return_land", payload:{ targetNation:cid } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return;
+    }
     const n = nation(cid);
     let back = 0;
     for (const p of S.provs) {
@@ -4514,6 +4526,13 @@
   }
 
   function giveProvince(p, cid) {
+    if (S.multiplayer) {
+      if (!p) { toast("Pick a territory on land", "warn"); return; }
+      mpRequest("command", { type:"transfer_province", payload:{ provinceId:p.pid, targetNation:cid } })
+        .then(() => { mpLastVersion=-1; S.giveTo=null; document.body.classList.remove("giving"); return pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return;
+    }
     if (!p) { toast('Pick a territory on land', 'warn'); return; }
     if (p.owner !== S.player) { toast('You can only give land you hold', 'warn'); return; }
     if (ownedBy(S.player) <= 1) { toast('You cannot give away your last territory', 'warn'); cancelGive(); return; }
