@@ -232,6 +232,7 @@
     S.armies = (state.armies || []).map(a => ({ ...a, cid: a.nationId, inf: a.infantry, lvl: 1, moving: false }));
     S.ships = (state.ships || []).map(x => ({ ...x, cid: x.nationId }));
     S.planes = (state.planes || []).map(x => ({ ...x, cid: x.nationId }));
+    S.nukes = (state.nukes || []).map(x => ({ ...x, cid: x.nationId }));
     S.pairRel = new Map(Object.entries(state.relations || {}));
     if (S.player) {
       S.res = Number(state.resources?.[S.player]) || 0;
@@ -2144,8 +2145,16 @@
   function placeBuild(ll, prov) {
     const kind = S.buildKind;
     if (S.multiplayer) {
-      if (!prov) { toast("Choose land for this building", "warn"); return; }
-      mpRequest("command", { type: "build", payload: { kind, provinceId: prov.pid, lon: ll[0], lat: ll[1], name: kind === "city" ? defaultCityName(prov) : undefined } })
+      let payload;
+      if (kind === "dock") {
+        const snap = findNearestOwnedCoast(S.player, ll[0], ll[1], 3.5);
+        if (!snap) { toast("Docks can only be built on your shores/coasts", "warn"); return; }
+        payload = { kind, provinceId:snap.prov.pid, lon:snap.shore[0], lat:snap.shore[1], seaLon:snap.sea[0], seaLat:snap.sea[1], landLon:snap.land[0], landLat:snap.land[1], name:`${snap.prov.name} Dock` };
+      } else {
+        if (!prov) { toast("Choose land for this building", "warn"); return; }
+        payload = { kind, provinceId:prov.pid, lon:ll[0], lat:ll[1], name:kind === "city" ? defaultCityName(prov) : undefined };
+      }
+      mpRequest("command", { type: "build", payload })
         .then(() => { mpLastVersion = -1; cancelBuild(); return pollMultiplayer(); })
         .catch(e => toast(e.message, "warn"));
       return;
@@ -2614,6 +2623,13 @@
     $('#abSave').addEventListener('click', save);
     $('#abName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { save(); closeModal(); } });
     $('#abRecJet').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type:"recruit_plane", payload:{ baseId:ab.id, kind:"jet" } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.airbases.find(x=>x.id===ab.id); if(updated) openAirbase(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!buildingState(ab).usable) { openAirbase(ab, fresh); return; }
       if (S.res < CONFIG.jetCost) { toast(`Recruiting a Jet costs ${CONFIG.jetCost} resources`, 'warn'); return; }
       S.res -= CONFIG.jetCost;
@@ -2624,6 +2640,13 @@
       openAirbase(ab, fresh);
     });
     $('#abRecFighter').addEventListener('click', () => {
+      if (S.multiplayer && hasResearch('fighter')) {
+        mpRequest("command", { type:"recruit_plane", payload:{ baseId:ab.id, kind:"fighter" } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.airbases.find(x=>x.id===ab.id); if(updated) openAirbase(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!hasResearch('fighter')) {
         if (!unlockResearch('fighter')) openResearchTree();
         else openAirbase(ab, fresh);
@@ -2639,6 +2662,13 @@
       openAirbase(ab, fresh);
     });
     $('#abRecNuke').addEventListener('click', () => {
+      if (S.multiplayer && hasResearch('nuke')) {
+        mpRequest("command", { type:"store_nuke", payload:{ baseId:ab.id } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.airbases.find(x=>x.id===ab.id); if(updated) openAirbase(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!hasResearch('nuke')) {
         if (!unlockResearch('nuke')) openResearchTree();
         else openAirbase(ab, fresh);
@@ -2691,6 +2721,13 @@
       toast('Dock renamed', 'ok');
     };
     $('#dockNavy').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type:"recruit_ship", payload:{ dockId:d.id } })
+          .then(() => { mpLastVersion=-1; return pollMultiplayer(); })
+          .then(() => { const updated=S.docks.find(x=>x.id===d.id); if(updated) openDock(updated,fresh); })
+          .catch(e=>toast(e.message,"warn"));
+        return;
+      }
       if (!buildingState(d).usable) { toast('Occupied in active war — dock cannot be used', 'warn'); openDock(d, fresh); return; }
       if (S.res < CONFIG.navyCost) { toast(`Navy costs ${CONFIG.navyCost} resources`, 'warn'); return; }
       S.res -= CONFIG.navyCost;
