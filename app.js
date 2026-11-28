@@ -2581,7 +2581,11 @@
     const rel = getRel(cid, p.owner);
     if (rel === 'war' || rel === 'ally') return true;
     if (cid === S.player) return S.passage.has(p.owner);
+    const remotePlayer = S.remotePlayers && S.remotePlayers[cid];
+    if (remotePlayer && Array.isArray(remotePlayer.passage) && remotePlayer.passage.includes(p.owner)) return true;
     if (p.owner === S.player) return S.aiPassage.has(cid);
+    const remoteOwner = S.remotePlayers && S.remotePlayers[p.owner];
+    if (remoteOwner && Array.isArray(remoteOwner.aiPassage) && remoteOwner.aiPassage.includes(cid)) return true;
     return false;
   }
   function firstBlockedNationOnPath(path, cid) {
@@ -6015,6 +6019,7 @@
         research6: S.research6, research: S.research,
         ppAcc: S.ppAcc, rpAcc: S.rpAcc,
         politicalChoices: S.politicalChoices, choicesRefreshAt: S.choicesRefreshAt,
+        passage: [...S.passage], aiPassage: [...S.aiPassage],
       },
       nation: nationData ? {
         id: nationData.id, name: nationData.name, baseName: nationData.baseName,
@@ -6040,7 +6045,7 @@
         S.playerAssignments[payload.id] !== payload.cid || !payload.entities) return;
     const cid = payload.cid;
     S.remotePlayers = S.remotePlayers || {};
-    S.remotePlayers[cid] = payload.player || {};
+    S.remotePlayers[cid] = { ...(payload.player || {}), passage: payload.player?.passage || [], aiPassage: payload.player?.aiPassage || [] };
     if (payload.nation) {
       const n = nation(cid);
       if (n) {
