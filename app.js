@@ -159,6 +159,9 @@
     neighbours: new Set(),
     sharedEdges: [],
     seq: 1,
+    // Host-owned combat outcomes must never be rolled back by delayed client snapshots.
+    hostCombatAuthority: new Set(),
+    hostDeadEntities: new Set(),
   };
 
   const mapSvg = $('#map');
@@ -3681,6 +3684,10 @@
       }
       processed.add(a.id);
       processed.add(b.id);
+      if (S.multiplayer && S.isHost) {
+        S.hostCombatAuthority.add(a.id);
+        S.hostCombatAuthority.add(b.id);
+      }
       anyArmyChanged = true;
 
       const ptsA = armyStrength(a);
@@ -3723,6 +3730,7 @@
     if (S.armies.some((a) => a.inf <= 0)) {
       const dead = S.armies.filter((a) => a.inf <= 0);
       for (const a of dead) {
+        if (S.multiplayer && S.isHost) S.hostDeadEntities.add(a.id);
         if (a.id === S.selArmy) { S.selArmy = null; S.railMode = 'home'; }
         if (a.cid === S.player) {
           pushLog(`${nation(a.cid).name} army destroyed`, 'war');
@@ -6075,7 +6083,26 @@
     for (const [key, value] of payload.pairRel || []) S.pairRel.set(key, value);
     for (const [name, incoming] of Object.entries(payload.entities)) {
       if (!Array.isArray(S[name]) || !Array.isArray(incoming)) continue;
-      S[name] = S[name].filter((item) => item.cid !== cid).concat(hydrateSyncEntities(incoming));
+      const currentById = new Map(S[name].map((item) => [item.id, item]));
+      const accepted = [];
+      for (const source of incoming) {
+        if (!source || source.cid !== cid) continue;
+        if (S.hostDeadEntities.has(source.id)) continue;
+        const existing = currentById.get(source.id);
+        let next = source;
+        if (name === 'armies' && existing && S.hostCombatAuthority.has(source.id)) {
+          // Movement/orders may still update, but only the host can change battle strength/outcome.
+          next = {
+            ...source,
+            inf: existing.inf,
+            battling: !!existing.battling,
+            battleWith: existing.battleWith || null,
+            battleKind: existing.battleKind || null,
+          };
+        }
+        accepted.push(next);
+      }
+      S[name] = S[name].filter((item) => item.cid !== cid).concat(hydrateSyncEntities(accepted));
     }
     paint();
     rebuildBorders();
