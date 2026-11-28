@@ -3348,6 +3348,12 @@
   }
 
   function orderPlaneFly(pl, lon, lat) {
+    if (S.multiplayer) {
+      mpRequest("command", { type:"move_plane", payload:{ unitId:pl.id, lon, lat } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return true;
+    }
     pl.targetId = null;
     pl.targetKind = null;
     const speed = pl.kind === 'fighter' ? CONFIG.fighterSpeed : CONFIG.jetSpeed;
@@ -3447,6 +3453,12 @@
       if (sh.cid === S.player) toast('No sea route to that spot', 'warn');
       return false;
     }
+    if (S.multiplayer) {
+      mpRequest("command", { type:"move_ship", payload:{ unitId:sh.id, lon, lat } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
+      return true;
+    }
     sh.moving = true;
     sh.battling = false;
     sh.battleWith = null;
@@ -3464,6 +3476,12 @@
     }
     if (rel === 'neutral') {
       if (a.cid === S.player) askWarAndAttack(target.cid, () => orderAttackArmy(a, target));
+      return;
+    }
+    if (S.multiplayer && a.cid === S.player) {
+      mpRequest("command", { type:"move_army", payload:{ armyId:a.id, lon:target.lon, lat:target.lat } })
+        .then(() => { mpLastVersion=-1; pollMultiplayer(); })
+        .catch(e=>toast(e.message,"warn"));
       return;
     }
     a.boardingShipId = null;
