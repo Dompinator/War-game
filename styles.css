@@ -194,7 +194,7 @@ button { font: inherit; color: inherit; }
 #provinces path.selected { stroke: var(--gold); stroke-width: 1.8; fill-opacity: 0.85; }
 #provinces path.target { stroke: #e08a7d; stroke-width: 1.4; }
 #provinces path.dim { fill-opacity: 0.2; }
-#borders { vector-effect: non-scaling-stroke; pointer-events: none; }
+#borders, #coastline { vector-effect: non-scaling-stroke; pointer-events: none; }
 #graticule, #sphere { vector-effect: non-scaling-stroke; pointer-events: none; }
 #sea { pointer-events: none; }
 
@@ -643,7 +643,7 @@ button { font: inherit; color: inherit; }
   .hud-actions { grid-area: actions; }
   .stats {
     grid-area: stats; margin-left: 0; gap: 0;
-    display: grid; grid-template-columns: repeat(5, 1fr);
+    display: grid; grid-template-columns: repeat(7, 1fr);
     border-top: 1px solid var(--line); padding-top: 6px;
   }
   .stat { min-width: 0; }
@@ -934,3 +934,71 @@ body.giving #provinces path.prov { cursor: crosshair; }
 @media (max-width: 520px) {
   .treaty-grid { grid-template-columns: 1fr; }
 }
+
+/* ============ v7 — docks, navy ships, battle FX, dynamic borders ============ */
+.dock-mark, .ship-mark { pointer-events: all; cursor: pointer; }
+.dock-mark .plate { fill: #0d1d24; stroke: #63b5d6; stroke-width: 0.9; }
+.dock-mark.own .plate { stroke: #91d4ef; stroke-width: 1.1; }
+.dock-mark .anchor { fill: none; stroke: #c8ebfa; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.dock-mark:hover .plate { fill: #152e3a; }
+
+.ship-mark .hull { fill: #12262e; stroke: rgba(160, 215, 236, 0.72); stroke-width: 0.9; }
+.ship-mark.own .hull { stroke: rgba(216, 166, 72, 0.95); stroke-width: 1.1; }
+.ship-mark.sel .hull { stroke: #fff6e0; stroke-width: 1.45; }
+.ship-mark.loaded .hull { fill: #1d3944; }
+.ship-mark .flag { pointer-events: none; }
+.ship-mark .cnt {
+  font-family: 'IBM Plex Mono', monospace; font-size: 7px; font-weight: 600;
+  fill: #c8ebfa; text-anchor: middle; paint-order: stroke;
+  stroke: rgba(4, 10, 11, 0.88); stroke-width: 1.6px;
+}
+.ship-mark.empty-cargo .cnt { fill: #7c98a3; }
+
+.army-mark.battling .flagback,
+.ship-mark.battling .hull {
+  stroke: #e06b58;
+  stroke-width: 1.6;
+}
+
+.legend .sw-dock { background: #63b5d6; border-radius: 2px; }
+.legend .sw-ship { background: #91d4ef; border-radius: 50%; }
+
+.build-grid.three { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 620px) {
+  .build-grid.three { grid-template-columns: 1fr; }
+}
+.bo-icon.dock {
+  background: linear-gradient(135deg, #12303c, #0a1b22);
+  border: 1px solid #63b5d6;
+  position: relative;
+}
+.bo-icon.dock::after {
+  content: ''; position: absolute; inset: 6px;
+  border: 2px solid #91d4ef; border-radius: 50%; border-top-color: transparent;
+}
+
+.asset-row .ai.dock {
+  border-radius: 2px; background: #14323e; border: 1px solid #63b5d6;
+}
+.asset-row .ai.ship {
+  border-radius: 50%; background: #1b3f4e; border: 1px solid #91d4ef;
+}
+.asset-row .ai.ship.loaded { background: #2c5b6e; border-color: var(--gold); }
+
+.dock-ghost circle.snap-ok {
+  fill: rgba(99, 181, 214, 0.28);
+  stroke: #91d4ef;
+  stroke-width: 1.4;
+}
+.dock-ghost circle.snap-bad {
+  fill: rgba(193, 102, 90, 0.22);
+  stroke: #c1665a;
+  stroke-width: 1.2;
+}
+.dock-ghost line {
+  stroke: rgba(145, 212, 239, 0.7);
+  stroke-width: 0.9;
+  stroke-dasharray: 2 2;
+}
+.fx-gain.fx-war { fill: #f08e7e; }
+
