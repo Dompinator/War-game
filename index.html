@@ -131,7 +131,19 @@
     </aside>
   </main>
 
-  <div class="setup" id="setup">
+  <div class="main-menu" id="mainMenu">
+    <div class="menu-card">
+      <p class="eyebrow">Atlas of War</p>
+      <h2>Choose your mode</h2>
+      <p class="lede">Command a nation in real time. Singleplayer against AI, or Multiplayer with friends.</p>
+      <div class="menu-buttons">
+        <button class="btn btn-primary btn-wide" id="btnSingle">Singleplayer</button>
+        <button class="btn btn-primary btn-wide" id="btnMulti">Multiplayer</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="setup" id="setup" hidden>
     <div class="setup-card">
       <div class="setup-intro">
         <p class="eyebrow">The world, divided</p>
@@ -156,6 +168,23 @@
           <dl class="pp-stats" id="ppStats"></dl>
         </div>
         <button class="btn btn-primary btn-wide" id="startGame" disabled>Take command</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="multi-menu" id="multiMenu" hidden>
+    <div class="menu-card">
+      <p class="eyebrow">Multiplayer</p>
+      <h2>Play with others</h2>
+      <p class="lede">Create a room or join with a code. Real-time sync requires a backend (Supabase recommended). Current workaround: room codes for future connection or local hotseat.</p>
+      <div class="menu-buttons">
+        <button class="btn btn-primary btn-wide" id="btnCreateRoom">Create Room</button>
+        <button class="btn btn-primary btn-wide" id="btnJoinRoom">Join Room</button>
+        <button class="btn btn-ghost btn-wide" id="btnBackMenu">Back</button>
+      </div>
+      <div id="roomInfo" hidden>
+        <p>Room code: <strong id="roomCode"></strong></p>
+        <p>Share this code with friends. Full sync coming soon.</p>
       </div>
     </div>
   </div>

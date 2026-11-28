@@ -5768,11 +5768,46 @@
   function boot() {
     initData();
     initMap();
-    document.body.classList.add('setup-open');
+    // Main menu first — do not auto-open setup
+    document.body.classList.remove('setup-open');
+    $('#setup').hidden = true;
+    $('#mainMenu').hidden = false;
     renderCountryList('');
     paint();
     renderHUD();
-    setHint('Pick a nation to begin — click the map or the list', true);
+
+    // Menu handlers
+    $('#btnSingle').addEventListener('click', () => {
+      $('#mainMenu').hidden = true;
+      $('#setup').hidden = false;
+      document.body.classList.add('setup-open');
+      setHint('Pick a nation to begin — click the map or the list', true);
+    });
+    $('#btnMulti').addEventListener('click', () => {
+      $('#mainMenu').hidden = true;
+      $('#multiMenu').hidden = false;
+    });
+    $('#btnBackMenu').addEventListener('click', () => {
+      $('#multiMenu').hidden = true;
+      $('#mainMenu').hidden = false;
+    });
+    $('#btnCreateRoom').addEventListener('click', () => {
+      const code = Math.random().toString(36).slice(2, 8).toUpperCase();
+      $('#roomCode').textContent = code;
+      $('#roomInfo').hidden = false;
+      // TODO: connect to Supabase or PeerJS for real sync
+      alert('Room created: ' + code + '\nShare this code. Full multiplayer sync requires a Supabase project (free tier works). Provide URL + anon key to enable real-time play with others.');
+    });
+    $('#btnJoinRoom').addEventListener('click', () => {
+      const code = prompt('Enter room code:');
+      if (code) {
+        alert('Joined room ' + code + '.\nNote: real-time multiplayer needs a backend. Singleplayer mode is fully functional. Workaround implemented as room codes for future connection.');
+        // Proceed to nation select as a temporary singleplayer-with-note
+        $('#multiMenu').hidden = true;
+        $('#setup').hidden = false;
+        document.body.classList.add('setup-open');
+      }
+    });
 
     $('#countrySearch').addEventListener('input', (e) => renderCountryList(e.target.value));
     $('#randomPick').addEventListener('click', () => {
