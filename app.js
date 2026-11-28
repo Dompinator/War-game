@@ -237,6 +237,9 @@
       S.res = Number(state.resources?.[S.player]) || 0;
       S.rp = Number(state.research?.[S.player]) || 0;
     }
+    S.pp = CONFIG.startPP;
+    S.productivity = 100;
+    S.startedAt = Date.now() - (Number(state.tick) || 0) * 1000;
     S.phase = "play";
     paint(); rebuildBorders(); recomputeNeighbours(); renderAssets();
     renderHUD(); renderArmies(); renderShips(); renderPlanes(); renderRail(); renderAlerts();
@@ -2129,7 +2132,7 @@
     if (S.multiplayer) {
       if (!prov) { toast("Choose land for this building", "warn"); return; }
       mpRequest("command", { type: "build", payload: { kind, provinceId: prov.pid, lon: ll[0], lat: ll[1], name: kind === "city" ? defaultCityName(prov) : undefined } })
-        .then(() => { S.buildKind = null; mpLastVersion = -1; return pollMultiplayer(); })
+        .then(() => { mpLastVersion = -1; cancelBuild(); return pollMultiplayer(); })
         .catch(e => toast(e.message, "warn"));
       return;
     }
