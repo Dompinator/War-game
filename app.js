@@ -28,7 +28,33 @@
     battleDmg: 0.24, // share of strength traded per second of battle
     recruit: 1,
     recruitCost: 5,
+    choicesEvery: 180, // 3 minutes per refresh of 3 Political Choices
+    warProdPenalty: 20, // -20% productivity when declaring war
   };
+
+  const POLITICAL_CHOICES = [
+    // Democratic Choices
+    { id: 'dem_press', ideo: 'democratic', name: 'Free Press', pp: 3, delta: 20 },
+    { id: 'dem_speech', ideo: 'democratic', name: 'Freedom of Speech', pp: 4, delta: 30 },
+    { id: 'dem_halls', ideo: 'democratic', name: 'Public Town Halls', pp: 2, delta: 10 },
+    { id: 'dem_protest', ideo: 'democratic', name: 'Right to Protest', pp: 2, delta: -20 },
+    { id: 'dem_consumer', ideo: 'democratic', name: 'Consumer Protection Laws', pp: 3, delta: -30 },
+    { id: 'dem_anticorrupt', ideo: 'democratic', name: 'Anti-Corruption', pp: 4, delta: -10 },
+    // Communist Choices
+    { id: 'com_councils', ideo: 'communist', name: 'Workers Councils', pp: 2, delta: -30 },
+    { id: 'com_aristocracy', ideo: 'communist', name: 'Abolish Aristocracy', pp: 1, delta: -20 },
+    { id: 'com_literacy', ideo: 'communist', name: 'Workers Literacy Campaigns', pp: 1, delta: -10 },
+    { id: 'com_posters', ideo: 'communist', name: 'State Propaganda Posters', pp: 4, delta: 20 },
+    { id: 'com_housing', ideo: 'communist', name: 'Free Public Housing', pp: 3, delta: 10 },
+    { id: 'com_labor', ideo: 'communist', name: 'Forced Labor Camps', pp: 2, delta: 30 },
+    // Nationalist Choices
+    { id: 'nat_budget', ideo: 'nationalist', name: 'Military First Budget', pp: 3, delta: 30 },
+    { id: 'nat_totalwar', ideo: 'nationalist', name: 'Total War Economy', pp: 2, delta: 20 },
+    { id: 'nat_domestic', ideo: 'nationalist', name: 'Buy Domestic Campaigns', pp: 1, delta: 10 },
+    { id: 'nat_parades', ideo: 'nationalist', name: 'National Holidays & Parades', pp: 2, delta: -10 },
+    { id: 'nat_flags', ideo: 'nationalist', name: 'Flag & Anthem Mandates', pp: 3, delta: -20 },
+    { id: 'nat_textbooks', ideo: 'nationalist', name: 'State-Controlled Textbooks', pp: 4, delta: -30 },
+  ];
 
   const $ = (s, r = document) => r.querySelector(s);
   const SVGNS = 'http://www.w3.org/2000/svg';
@@ -61,6 +87,10 @@
     res: 0,
     rp: 0,
     pp: 0,
+    productivity: 100,
+    politicalChoices: [],
+    choicesRefreshAt: 180,
+    nextRebelCheck: 25,
     research6: false,
     rel: new Map(), // player<->other convenience mirror
     pairRel: new Map(), // symmetric nation-to-nation relations: "a|b" -> 'war'|'ally'|'neutral'
@@ -488,7 +518,50 @@
   const myDocks = () => S.docks.filter((d) => d.cid === S.player);
   const myShips = () => S.ships.filter((s) => s.cid === S.player);
   const rateOf = (f) => CONFIG.rate[clamp(f.level, 1, 6) - 1];
-  const totalRate = () => myFacts().filter((f) => f.active && buildingState(f).usable).reduce((s, f) => s + rateOf(f), 0);
+  const prodMult = () => Math.max(0, (S.productivity ?? 100) / 100);
+  const rawTotalRate = () => myFacts().filter((f) => f.active && buildingState(f).usable).reduce((s, f) => s + rateOf(f), 0);
+  const totalRate = () => Math.round(rawTotalRate() * prodMult() * 10) / 10;
+
+  function applyProductivity(delta) {
+    S.productivity = Math.max(0, Math.round((S.productivity ?? 100) + delta));
+    return S.productivity;
+  }
+
+  function fmtCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  }
+
+  function drawPoliticalChoices(count = 3, excludeIds = []) {
+    const ex = new Set(excludeIds);
+    const preferred = POLITICAL_CHOICES.filter((c) => !ex.has(c.id));
+    const pool = (preferred.length >= count ? preferred : [...POLITICAL_CHOICES]).slice();
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = pool[i];
+      pool[i] = pool[j];
+      pool[j] = tmp;
+    }
+    return pool.slice(0, count);
+  }
+
+  function refreshPoliticalChoices(nowSec = (Date.now() - S.startedAt) / 1000) {
+    const prevIds = (S.politicalChoices || []).map((c) => c.id);
+    S.politicalChoices = drawPoliticalChoices(3, prevIds);
+    S.choicesRefreshAt = nowSec + CONFIG.choicesEvery;
+    if (S.railMode === 'self') renderRail();
+  }
+
+  function declareWarAsPlayer(targetCid) {
+    if (!targetCid || targetCid === S.player) return false;
+    const rel = getRel(S.player, targetCid);
+    if (rel === 'ally' || rel === 'war') return false;
+    setRel(S.player, targetCid, 'war');
+    applyProductivity(-CONFIG.warProdPenalty);
+    return true;
+  }
 
   const relKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   function getRel(a, b) {
@@ -1341,11 +1414,12 @@
 
   function renderHUD() {
     if (!S.player) {
-      for (const id of ['sRes', 'sRP', 'sPP', 'sCities', 'sFact', 'sArmies', 'sShips']) {
+      for (const id of ['sRes', 'sRP', 'sPP', 'sProd', 'sCities', 'sFact', 'sArmies', 'sShips']) {
         const node = $('#' + id);
         if (node) node.textContent = '—';
       }
       $('#sResRate').textContent = '';
+      if ($('#sProdNote')) $('#sProdNote').textContent = '';
       return;
     }
     const n = nation(S.player);
@@ -1355,6 +1429,19 @@
     $('#sRes').textContent = fmt(S.res);
     $('#sRP').textContent = fmt(S.rp);
     $('#sPP').textContent = fmt(S.pp);
+    const prod = Math.round(S.productivity ?? 100);
+    const prodEl = $('#sProd');
+    const prodNote = $('#sProdNote');
+    if (prodEl) {
+      prodEl.textContent = `${prod}%`;
+      prodEl.classList.toggle('warn', prod < 80);
+      prodEl.classList.toggle('high', prod > 100);
+    }
+    if (prodNote) {
+      prodNote.textContent = prod < 60 ? 'rebel risk' : prod < 80 ? 'low' : prod > 100 ? 'boosted' : 'normal';
+      prodNote.classList.toggle('warn', prod < 80);
+      prodNote.classList.toggle('idle', prod >= 80 && prod <= 100);
+    }
     $('#sCities').textContent = myCities().length;
     $('#sFact').textContent = myFacts().length;
     $('#sArmies').textContent = S.armies.filter((a) => a.cid === S.player).length;
@@ -2276,7 +2363,7 @@
         <div><p class="eyebrow">Hostile order</p><h3>Declare war on ${esc(n.name)}?</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
-      <p class="modal-sub">You are currently at peace with ${esc(n.name)}. Declare war to engage their forces in battle.</p>
+      <p class="modal-sub">You are currently at peace with ${esc(n.name)}. Declaring war costs ${cost} PP and lowers Productivity by ${CONFIG.warProdPenalty}%.</p>
       <div class="modal-actions">
         <button class="btn btn-danger" id="warConfirm">Declare war & attack · ${cost} PP</button>
         <button class="btn btn-ghost" data-close>Cancel</button>
@@ -2285,9 +2372,10 @@
     $('#warConfirm').addEventListener('click', () => {
       if (S.pp < cost) { toast(`War costs ${cost} political power`, 'warn'); return; }
       S.pp -= cost;
-      setRel(S.player, cid, 'war');
-      pushLog(`${n.name}: war declared`, 'war');
-      toast(`You are at war with ${n.name}`, 'warn');
+      declareWarAsPlayer(cid);
+      pushLog(`${n.name}: war declared (-${CONFIG.warProdPenalty}% productivity)`, 'war');
+      toast(`You are at war with ${n.name} (-${CONFIG.warProdPenalty}% productivity)`, 'warn');
+      callDefensiveAllies(S.player, cid);
       closeModal();
       renderHUD(); renderAssets(); renderRail();
       onDeclare();
@@ -3193,9 +3281,10 @@
               toast(`Cannot declare war — you are allied with ${tgtN.name}`, 'warn');
               return;
             }
-            setRel(S.player, targetId, 'war');
-            pushLog(`You joined your ally ${allyN.name} in war against ${tgtN.name}!`, 'war');
-            toast(`Joined war against ${tgtN.name}`, 'warn');
+            declareWarAsPlayer(targetId);
+            pushLog(`You joined your ally ${allyN.name} in war against ${tgtN.name}! (-${CONFIG.warProdPenalty}% productivity)`, 'war');
+            toast(`Joined war against ${tgtN.name} (-${CONFIG.warProdPenalty}% productivity)`, 'warn');
+            callDefensiveAllies(S.player, targetId);
             renderAssets();
             renderHUD();
             renderRail();
@@ -3320,9 +3409,9 @@
       const cost = polCost('war');
       if (S.pp < cost) { toast(`War costs ${cost} political power`, 'warn'); return; }
       S.pp -= cost;
-      setRel(S.player, cid, 'war');
-      pushLog(`${n.name}: war declared`, 'war');
-      toast(`You are at war with ${n.name}`, 'warn');
+      declareWarAsPlayer(cid);
+      pushLog(`${n.name}: war declared (-${CONFIG.warProdPenalty}% productivity)`, 'war');
+      toast(`You are at war with ${n.name} (-${CONFIG.warProdPenalty}% productivity)`, 'warn');
       callDefensiveAllies(S.player, cid);
       renderHUD(); renderAssets(); renderRail();
     });
@@ -3452,6 +3541,7 @@
       </div>
       <dl class="rail-stats">
         <div><dt>Territories</dt><dd>${ownedBy(S.player)}</dd></div>
+        <div><dt>Productivity</dt><dd>${Math.round(S.productivity ?? 100)}%</dd></div>
         <div><dt>Cities</dt><dd>${myCities().length}</dd></div>
         <div><dt>Factories</dt><dd>${myFacts().length}</dd></div>
         <div><dt>Docks / Ships</dt><dd>${myDocks().length} / ${myShips().length}</dd></div>
@@ -3476,22 +3566,47 @@
     }
     gov.appendChild(grid);
     const hint = el('p', 'ideo-hint');
-    hint.innerHTML = `${I.note} War ${I.war} PP · alliance ${I.ally} PP. Nations that share your government sign far more readily — rivals far less.`;
+    hint.innerHTML = `${I.note} War ${I.war} PP (-${CONFIG.warProdPenalty}% prod) · alliance ${I.ally} PP. Nations that share your government sign far more readily — rivals far less.`;
     gov.appendChild(hint);
     body.appendChild(gov);
 
-    const dip = el('section', 'rail-block');
-    dip.appendChild(el('p', 'eyebrow', 'World by government'));
-    const tally = el('div', 'ideo-tally');
-    for (const key of IDEO_ORDER) {
-      const count = [...S.nations.values()].filter((x) => x.ideo === key).length;
-      const row = el('div', `ideo-tally-row${n.ideo === key ? ' on' : ''}`);
-      row.innerHTML = `<span class="if" style="background-image:url('${nationFlagUrlForIdeo(n, key, 80)}')"></span>
-        <span class="tn">${IDEOLOGIES[key].label}</span><span class="tv">${count}</span>`;
-      tally.appendChild(row);
+    const pol = el('section', 'rail-block');
+    const nowSec = (Date.now() - S.startedAt) / 1000;
+    const rem = Math.max(0, Math.ceil((S.choicesRefreshAt || 0) - nowSec));
+    const chead = el('div', 'choices-head');
+    chead.append(el('p', 'eyebrow', 'Political Choices'), Object.assign(el('span', 'choices-timer', `Refreshes in ${fmtCountdown(rem)}`), { id: 'choicesTimer' }));
+    pol.appendChild(chead);
+    const clist = el('div', 'choice-list');
+    if (!S.politicalChoices || !S.politicalChoices.length) {
+      clist.appendChild(el('p', 'empty', 'All 3 choices enacted — new random choices arrive when the 3-minute timer refreshes.'));
+    } else {
+      for (const ch of S.politicalChoices) {
+        const ideoLabel = (IDEOLOGIES[ch.ideo] || IDEOLOGIES.nonaligned).label;
+        const canAfford = S.pp >= ch.pp;
+        const btn = el('button', `choice-card${canAfford ? '' : ' locked'}`);
+        btn.type = 'button';
+        btn.innerHTML = `
+          <div class="choice-top">
+            <span class="choice-ideo ideo-${ch.ideo}">${ideoLabel}</span>
+            <span class="choice-cost">${ch.pp} PP</span>
+          </div>
+          <div class="choice-name">${esc(ch.name)}</div>
+          <div class="choice-fx ${ch.delta >= 0 ? 'pos' : 'neg'}">${ch.delta >= 0 ? '+' : ''}${ch.delta}% Productivity</div>`;
+        btn.addEventListener('click', () => {
+          if (S.pp < ch.pp) { toast(`"${ch.name}" requires ${ch.pp} political power`, 'warn'); return; }
+          S.pp -= ch.pp;
+          applyProductivity(ch.delta);
+          S.politicalChoices = S.politicalChoices.filter((x) => x.id !== ch.id);
+          pushLog(`Political choice: ${ch.name} (${ch.delta >= 0 ? '+' : ''}${ch.delta}% productivity)`, ch.delta >= 0 ? 'gain' : 'war');
+          toast(`${ch.name}: ${ch.delta >= 0 ? '+' : ''}${ch.delta}% productivity`, ch.delta >= 0 ? 'ok' : 'warn');
+          renderHUD();
+          renderRail();
+        });
+        clist.appendChild(btn);
+      }
     }
-    dip.appendChild(tally);
-    body.appendChild(dip);
+    pol.appendChild(clist);
+    body.appendChild(pol);
 
     const nei = el('section', 'rail-block');
     nei.appendChild(el('p', 'eyebrow', 'Your neighbours'));
@@ -4135,6 +4250,139 @@
     if (needPaint) renderAssets();
   }
 
+  /* ---------------- conquered nation rebellions ---------------- */
+  function triggerRebellion(rebelCid, chosenProv = null) {
+    const rebelN = nation(rebelCid);
+    if (!rebelN || !S.player || rebelCid === S.player) return false;
+    if (ownedBy(S.player) <= 1) return false;
+    const candProvs = S.provs.filter((p) => p.cid === rebelCid && p.owner === S.player);
+    if (!candProvs.length) return false;
+
+    let p = chosenProv && candProvs.includes(chosenProv) ? chosenProv : null;
+    if (!p) {
+      const withCity = candProvs.find((x) => S.cities.some((c) => buildingProv(c) === x));
+      p = withCity || candProvs.slice().sort((a, b) => (b.area || 1) - (a.area || 1))[0];
+    }
+
+    p.owner = rebelCid;
+    p.annexed = true;
+    p.takenFrom = null;
+    syncBuildingsInProvince(p, true);
+
+    let city = S.cities.find((c) => buildingProv(c) === p && c.cid === rebelCid);
+    if (!city) {
+      const [cx, cy] = interiorPoint(p, p.center);
+      city = {
+        id: `c${S.seq++}`,
+        cid: rebelCid,
+        name: defaultCityName(p),
+        lon: cx,
+        lat: cy,
+        provId: p.pid,
+      };
+      S.cities.push(city);
+    }
+
+    const freeSoldiers = clamp(Math.round(8 + (80 - Math.min(80, S.productivity ?? 100)) * 0.15), 8, 20);
+    spawnInfantry(city.lon, city.lat, freeSoldiers, p, rebelCid);
+
+    if (!S.ai.has(rebelCid)) {
+      S.ai.set(rebelCid, {
+        res: 120,
+        pp: 10,
+        rp: 0,
+        ppAcc: 0,
+        rpAcc: 0,
+        research6: false,
+        nextThink: 2,
+        warCooldown: 60,
+        allyCooldown: 60,
+        ideoCooldown: 120,
+        reqCooldown: 60,
+      });
+    } else {
+      const ai = S.ai.get(rebelCid);
+      ai.res = Math.max(ai.res, 120);
+      ai.nextThink = 0;
+    }
+
+    setRel(rebelCid, S.player, 'war');
+    paintOwner(p);
+    resolveBorderRegion(p);
+    rebuildBorders();
+    rebuildOutlines();
+    recomputeNeighbours();
+    renderAssets();
+    paint();
+    renderHUD();
+    renderRail();
+
+    const rIdeo = (IDEOLOGIES[rebelN.ideo] || IDEOLOGIES.nonaligned).label.toLowerCase();
+    pushLog(`Rebellion! ${rebelN.name} (${rIdeo}) rises up in ${p.name} and declares war on you!`, 'war');
+    toast(`${rebelN.name} rebelled in ${p.name}!`, 'warn');
+    pushAlert({
+      cid: rebelCid,
+      kind: 'war',
+      reqType: 'war_decl',
+      eyebrow: 'Rebellion',
+      title: `${rebelN.name} rebelled in ${p.name}!`,
+      body: `Low productivity sparked a ${rIdeo} uprising. Rebels seized ${p.name} with a city and ${freeSoldiers} free troops and declared war on you.`,
+      actions: [
+        { label: 'Inspect', cls: 'btn-danger', onClick: () => openNationRail(rebelCid, p), closeOnAct: false },
+        { label: 'Dismiss', cls: 'btn-ghost', dismiss: true },
+      ],
+    });
+    return true;
+  }
+
+  function tickRebellions(nowSec) {
+    if (S.phase !== 'play' || !S.player) return;
+    if (nowSec < (S.nextRebelCheck || 0)) return;
+    const prod = S.productivity ?? 100;
+    if (prod >= 80 || ownedBy(S.player) <= 1) {
+      S.nextRebelCheck = nowSec + 5;
+      return;
+    }
+
+    const pIdeo = playerIdeo();
+    const candidates = [];
+    for (const n of S.nations.values()) {
+      if (n.id === S.player || ownedBy(n.id) > 0) continue;
+      const heldProvs = S.provs.filter((p) => p.cid === n.id && p.owner === S.player);
+      if (!heldProvs.length) continue;
+      let weight = 0.25;
+      if (n.ideo !== pIdeo) {
+        weight = ideoAffinity(pIdeo, n.ideo) < 0 ? 2.0 : 1.2;
+      } else {
+        weight = prod < 50 ? 0.55 : 0.15;
+      }
+      candidates.push({ cid: n.id, weight });
+    }
+
+    if (!candidates.length) {
+      S.nextRebelCheck = nowSec + 5;
+      return;
+    }
+
+    const lowFactor = clamp((80 - prod) / 80, 0.05, 1);
+    const maxW = Math.max(...candidates.map((c) => c.weight));
+    const chance = clamp((0.03 + lowFactor * 0.16) * (maxW / 1.8), 0.015, 0.28);
+    if (Math.random() < chance) {
+      const totalW = candidates.reduce((s, c) => s + c.weight, 0);
+      let roll = Math.random() * totalW;
+      let picked = candidates[0].cid;
+      for (const c of candidates) {
+        roll -= c.weight;
+        if (roll <= 0) { picked = c.cid; break; }
+      }
+      if (triggerRebellion(picked)) {
+        S.nextRebelCheck = nowSec + 50;
+        return;
+      }
+    }
+    S.nextRebelCheck = nowSec + 5;
+  }
+
   function tickAI() {
     if (S.phase !== 'play') return;
     const nowSec = (Date.now() - S.startedAt) / 1000;
@@ -4201,6 +4449,10 @@
     S.res = CONFIG.startRes;
     S.rp = 0;
     S.pp = CONFIG.startPP;
+    S.productivity = 100;
+    S.politicalChoices = drawPoliticalChoices(3);
+    S.choicesRefreshAt = CONFIG.choicesEvery;
+    S.nextRebelCheck = 25;
     S.research6 = false;
     S.startedAt = Date.now();
     S.ppAcc = 0;
@@ -4303,9 +4555,11 @@
       });
     }
 
-    // everything happens live: factories, political power, research, battles, AI
+    // everything happens live: factories, political power, research, battles, AI, political choices, rebellions
     setInterval(() => {
       if (S.phase !== 'play') return;
+      const nowSec = (Date.now() - S.startedAt) / 1000;
+      const pMult = prodMult();
       let gained = 0;
       for (const f of S.factories) {
         if (!f.active || !buildingState(f).usable) continue;
@@ -4319,16 +4573,27 @@
         f.acc = (f.acc || 0) + 1;
         if (f.acc >= 10) {
           f.acc = 0;
-          if (f.cid === S.player) fxGain(f.lon, f.lat, `+${amt}`);
+          if (f.cid === S.player) {
+            const realAmt = Math.round(amt * pMult * 10) / 10;
+            if (realAmt > 0) fxGain(f.lon, f.lat, `+${realAmt}`);
+          }
         }
       }
-      if (gained) S.res += gained / 10;
+      if (gained) S.res += (gained * pMult) / 10;
 
       S.ppAcc += 1;
       S.rpAcc += 1;
       while (S.ppAcc >= CONFIG.ppEvery) { S.ppAcc -= CONFIG.ppEvery; S.pp += 1; }
       while (S.rpAcc >= CONFIG.rpEvery) { S.rpAcc -= CONFIG.rpEvery; S.rp += 1; }
 
+      if (nowSec >= (S.choicesRefreshAt || 0)) {
+        refreshPoliticalChoices(nowSec);
+      } else {
+        const tm = $('#choicesTimer');
+        if (tm) tm.textContent = `Refreshes in ${fmtCountdown(Math.ceil((S.choicesRefreshAt || 0) - nowSec))}`;
+      }
+
+      tickRebellions(nowSec);
       tickAI();
       resolveBattles();
       renderHUD();
@@ -4337,7 +4602,7 @@
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
       window.__AOW = {
-        S, CONFIG, IDEOLOGIES, ideoAffinity, ideologyColor, nationFlagUrl, nationNameForIdeo,
+        S, CONFIG, IDEOLOGIES, POLITICAL_CHOICES, ideoAffinity, ideologyColor, nationFlagUrl, nationNameForIdeo,
         landAt, findPath, findSeaPath, findNearestOwnedCoast, openBuild, openFactory, openCity, openDock,
         buildingProv, buildingState, syncBuildingsInProvince,
         startGame, selectNation, march, sailShip, orderMove, orderAttackArmy, orderAttackShip, orderEmbark,
@@ -4345,6 +4610,7 @@
         selfRail, setIdeology, openTreaty, startGive, giveProvince, capitulate, homeLeft, claimProvince,
         endWar, returnLand, resolveBattles, spawnInfantry, spawnShip, armyProv, renderRail, rebuildBorders,
         rebuildOutlines, notifyAllyWarDeclaration, callDefensiveAllies,
+        applyProductivity, refreshPoliticalChoices, declareWarAsPlayer, triggerRebellion, tickRebellions,
         pushAlert, dismissAlert, renderAlerts,
       };
     }
