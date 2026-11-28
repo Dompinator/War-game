@@ -738,6 +738,12 @@
   }
   function setRel(a, b, val) {
     if (!a || !b || a === b) return;
+    if (S.multiplayer && (a === S.player || b === S.player)) {
+      const targetNation = a === S.player ? b : a;
+      mpRequest("command", { type: "set_relation", payload: { targetNation, relation: val } })
+        .then(() => { mpLastVersion = -1; pollMultiplayer(); })
+        .catch(e => toast(e.message, "warn"));
+    }
     S.pairRel.set(relKey(a, b), val);
     if (a === S.player) S.rel.set(b, val);
     else if (b === S.player) S.rel.set(a, val);
@@ -2330,12 +2336,26 @@
     const save = () => {
       const v = $('#cityName').value.trim();
       if (!v) return;
+      if (S.multiplayer) {
+        mpRequest("command", { type: "rename_city", payload: { buildingId: c.id, name: v } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.cities.find(x => x.id === c.id); if (updated) openCity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       c.name = v;
       pushLog(`City renamed to ${v}`, 'turn');
       paint(); renderRail();
       toast('City renamed', 'ok');
     };
     $('#cityRecruit').addEventListener('click', () => {
+      if (S.multiplayer) {
+        mpRequest("command", { type: "recruit", payload: { count: CONFIG.recruit } })
+          .then(() => { mpLastVersion = -1; return pollMultiplayer(); })
+          .then(() => { const updated = S.cities.find(x => x.id === c.id); if (updated) openCity(updated, fresh); })
+          .catch(e => toast(e.message, "warn"));
+        return;
+      }
       if (!buildingState(c).usable) { toast('Occupied in active war — city cannot be used', 'warn'); openCity(c, fresh); return; }
       if (S.res < CONFIG.recruitCost) { toast(`Recruiting Infantry needs ${CONFIG.recruitCost} resources`, 'warn'); return; }
       S.res -= CONFIG.recruitCost;
@@ -5797,6 +5817,7 @@
   }
 
   function selectNation(cid) {
+    const previousPick = S.pick;
     S.pick = cid;
     const n = S.nations.get(cid);
     const provs = S.provs.filter((p) => p.cid === cid);
@@ -5810,7 +5831,12 @@
       <div><dt>Government</dt><dd>${(IDEOLOGIES[n.ideo] || IDEOLOGIES.nonaligned).label}</dd></div>`;
     $('#startGame').disabled = S.multiplayer ? true : false;
     if (S.multiplayer && mpSessionToken) {
-      mpRequest("claim", { nationId: cid }).then(() => pollMultiplayer()).catch(e => toast(e.message, "warn"));
+      mpRequest("claim", { nationId: cid }).then(() => pollMultiplayer()).catch(e => {
+        S.pick = previousPick;
+        toast(e.message, "warn");
+        renderCountryList($('#countrySearch').value);
+        paint();
+      });
     }
     renderCountryList($('#countrySearch').value);
     paint();
