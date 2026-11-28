@@ -3111,7 +3111,7 @@
 
   function onNukeImpact(m) {
     const p = (m.targetPid && S.byId.get(m.targetPid)) || landAt(m.toLon, m.toLat);
-    S.blasts.push({ lon: m.toLon, lat: m.toLat, start: performance.now() });
+    S.blasts.push({ cid: m.cid, lon: m.toLon, lat: m.toLat, start: performance.now() });
     if (p) {
       const deadArmyIds = new Set(S.armies.filter((a) => armyProv(a) === p).map((a) => a.id));
       const deadCities = S.cities.filter((c) => buildingProv(c) === p).length;
@@ -5982,7 +5982,7 @@
         ideoStart: nationData.ideoStart,
       } : null,
       provinces: S.provs.filter((p) => p.owner === cid || p.cid === cid)
-        .map((p) => ({ id: p.id, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
+        .map((p) => ({ pid: p.pid, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
       pairRel: [...S.pairRel].filter(([key]) => key.split('|').includes(cid)),
       entities: {
         cities: own(S.cities), factories: own(S.factories), universities: own(S.universities),
@@ -6012,7 +6012,7 @@
       }
     }
     for (const data of payload.provinces || []) {
-      const p = S.byId.get(data.id);
+      const p = S.byId.get(data.pid);
       if (!p || (p.cid !== cid && p.owner !== cid)) continue;
       p.owner = data.owner;
       p.annexed = !!data.annexed;
@@ -6096,7 +6096,7 @@
       payload: {
         phase: 'play',
         world: {
-          provinces: S.provs.map((p) => ({ id: p.id, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
+          provinces: S.provs.map((p) => ({ pid: p.pid, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
           nations: [...S.nations.values()].map(nationData),
           cities: S.cities, factories: S.factories, universities: S.universities,
           docks: S.docks, airbases: S.airbases, armies: S.armies, ships: S.ships,
