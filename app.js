@@ -5789,6 +5789,7 @@
     if (roomChannel) {
       await supabase.removeChannel(roomChannel);
     }
+    S.isHost = isHost;
     roomChannel = supabase.channel(`room:${code}`, {
       config: { presence: { key: S.myId } },
     });
@@ -5798,17 +5799,25 @@
         const state = roomChannel.presenceState();
         const players = Object.values(state).flat();
         console.log('Players in room:', players);
-        // Update UI if needed
       })
       .on('broadcast', { event: 'claim' }, ({ payload }) => {
         if (payload.id !== S.myId) {
           pushLog(`${payload.name || 'A player'} claimed ${payload.nation}`, 'turn');
         }
       })
+      .on('broadcast', { event: 'command' }, ({ payload }) => {
+        if (S.isHost && payload.id !== S.myId) {
+          applyRemoteCommand(payload);
+        }
+      })
+      .on('broadcast', { event: 'state' }, ({ payload }) => {
+        if (!S.isHost && payload) {
+          applyRemoteState(payload);
+        }
+      })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
           await roomChannel.track({ id: S.myId, host: isHost, name: 'Player' });
-          // Proceed to nation select
           document.body.classList.remove('menu-open');
           $('#multiMenu').hidden = true;
           $('#setup').hidden = false;
@@ -5816,6 +5825,50 @@
           setHint(isHost ? `Room ${code} created — share the code. Pick a nation.` : `Joined room ${code}. Pick a nation.`, true);
         }
       });
+  }
+
+  function sendCommand(cmd) {
+    if (!S.multiplayer || !roomChannel) return;
+    roomChannel.send({
+      type: 'broadcast',
+      event: 'command',
+      payload: { ...cmd, id: S.myId, ts: Date.now() },
+    });
+  }
+
+  function applyRemoteCommand(payload) {
+    // Host applies commands from other players
+    if (payload.action === 'selectNation' && payload.cid) {
+      // For now, just log; full control needs more wiring
+      pushLog(`Player selected nation ${payload.cid}`, 'turn');
+    }
+    // Add more actions as needed: build, march, etc.
+  }
+
+  function applyRemoteState(payload) {
+    // Clients receive host state snapshots
+    if (payload.player && !S.player) S.player = payload.player;
+    if (payload.phase) S.phase = payload.phase;
+    // Minimal: update resources if provided
+    if (payload.res != null) S.res = payload.res;
+    if (payload.pp != null) S.pp = payload.pp;
+    renderHUD();
+  }
+
+  function broadcastState() {
+    if (!S.multiplayer || !S.isHost || !roomChannel || S.phase !== 'play') return;
+    roomChannel.send({
+      type: 'broadcast',
+      event: 'state',
+      payload: {
+        phase: S.phase,
+        player: S.player,
+        res: S.res,
+        pp: S.pp,
+        rp: S.rp,
+        // Add more key state fields as the system expands
+      },
+    });
   }
 
   /* ---------------- boot ---------------- */
@@ -5961,6 +6014,7 @@
       resolveBattles();
       renderHUD();
       updateClock();
+      if (S.multiplayer && S.isHost) broadcastState();
     }, 1000);
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
