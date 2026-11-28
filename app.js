@@ -5819,15 +5819,16 @@
           startMultiplayerGame(payload.assignments);
         }
       })
-      .on('broadcast', { event: 'command' }, ({ payload }) => {
-        if (S.isHost && payload.id !== S.myId) {
-          applyRemoteCommand(payload);
+      .on('broadcast', { event: 'playerState' }, ({ payload }) => {
+        if (S.isHost && payload && payload.id !== S.myId) {
+          applyRemotePlayerState(payload);
         }
       })
       .on('broadcast', { event: 'state' }, ({ payload }) => {
-        if (!S.isHost && payload) {
-          applyRemoteState(payload);
-        }
+        if (!S.isHost && payload) applyRemoteState(payload);
+      })
+      .on('broadcast', { event: 'command' }, ({ payload }) => {
+        if (S.isHost && payload.id !== S.myId) applyRemoteCommand(payload);
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
@@ -5860,6 +5861,8 @@
 
   function startMultiplayerGame(assignments) {
     // assignments: { playerId: nationCid }
+    S.playerAssignments = { ...assignments };
+    S.remotePlayers = {};
     const myCid = assignments[S.myId];
     if (!myCid) {
       alert('You did not claim a nation in time.');
@@ -5958,39 +5961,157 @@
     });
   }
 
+  function playerSyncSnapshot() {
+    if (!S.player || S.phase !== 'play') return null;
+    const cid = S.player;
+    const own = (items) => items.filter((item) => item && item.cid === cid);
+    const nationData = nation(cid);
+    return {
+      id: S.myId,
+      cid,
+      sentAt: Date.now(),
+      player: {
+        res: S.res, rp: S.rp, pp: S.pp, productivity: S.productivity,
+        research6: S.research6, research: S.research,
+        ppAcc: S.ppAcc, rpAcc: S.rpAcc,
+        politicalChoices: S.politicalChoices, choicesRefreshAt: S.choicesRefreshAt,
+      },
+      nation: nationData ? {
+        id: nationData.id, name: nationData.name, baseName: nationData.baseName,
+        cca2: nationData.cca2, color: nationData.color, ideo: nationData.ideo,
+        ideoStart: nationData.ideoStart,
+      } : null,
+      provinces: S.provs.filter((p) => p.owner === cid || p.cid === cid)
+        .map((p) => ({ id: p.id, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
+      pairRel: [...S.pairRel].filter(([key]) => key.split('|').includes(cid)),
+      entities: {
+        cities: own(S.cities), factories: own(S.factories), universities: own(S.universities),
+        docks: own(S.docks), airbases: own(S.airbases), armies: own(S.armies),
+        ships: own(S.ships), planes: own(S.planes), nukes: own(S.nukes),
+        missiles: own(S.missiles), blasts: own(S.blasts),
+      },
+      seq: S.seq,
+    };
+  }
+
+  function applyRemotePlayerState(payload) {
+    // A room member may only publish state for the nation assigned to their presence ID.
+    if (!S.isHost || !payload || !S.playerAssignments ||
+        S.playerAssignments[payload.id] !== payload.cid || !payload.entities) return;
+    const cid = payload.cid;
+    S.remotePlayers = S.remotePlayers || {};
+    S.remotePlayers[cid] = payload.player || {};
+    if (payload.nation) {
+      const n = nation(cid);
+      if (n) {
+        Object.assign(n, payload.nation);
+        if (n.baseEl) {
+          n.baseEl.setAttribute('fill', n.color);
+          n.baseEl.setAttribute('stroke', n.color);
+        }
+      }
+    }
+    for (const data of payload.provinces || []) {
+      const p = S.byId.get(data.id);
+      if (!p || (p.cid !== cid && p.owner !== cid)) continue;
+      p.owner = data.owner;
+      p.annexed = !!data.annexed;
+      p.takenFrom = data.takenFrom || null;
+    }
+    for (const [key, value] of payload.pairRel || []) S.pairRel.set(key, value);
+    for (const [name, incoming] of Object.entries(payload.entities)) {
+      if (!Array.isArray(S[name]) || !Array.isArray(incoming)) continue;
+      S[name] = S[name].filter((item) => item.cid !== cid).concat(incoming);
+    }
+    S.seq = Math.max(S.seq || 1, Number(payload.seq) || 1);
+    paint();
+    rebuildBorders();
+    recomputeNeighbours();
+    renderAssets();
+    renderHUD();
+    renderRail();
+  }
+
   function applyRemoteCommand(payload) {
-    // Host applies commands from other players
+    // Legacy command messages are retained for compatibility with existing clients.
     if (payload.action === 'selectNation' && payload.cid) {
-      // For now, just log; full control needs more wiring
       pushLog(`Player selected nation ${payload.cid}`, 'turn');
     }
-    // Add more actions as needed: build, march, etc.
   }
 
   function applyRemoteState(payload) {
-    // Clients receive host state snapshots
-    if (payload.player && !S.player) S.player = payload.player;
-    if (payload.phase) S.phase = payload.phase;
-    // Minimal: update resources if provided
-    if (payload.res != null) S.res = payload.res;
-    if (payload.pp != null) S.pp = payload.pp;
+    if (!payload || payload.phase !== 'play' || !payload.world) return;
+    const world = payload.world;
+    if (Array.isArray(world.provinces)) {
+      for (const data of world.provinces) {
+        const p = S.byId.get(data.id);
+        if (!p) continue;
+        p.owner = data.owner;
+        p.annexed = !!data.annexed;
+        p.takenFrom = data.takenFrom || null;
+      }
+    }
+    if (Array.isArray(world.nations)) {
+      for (const data of world.nations) {
+        const n = nation(data.id);
+        if (!n) continue;
+        Object.assign(n, data);
+        if (n.baseEl) {
+          n.baseEl.setAttribute('fill', n.color);
+          n.baseEl.setAttribute('stroke', n.color);
+        }
+      }
+    }
+    for (const name of ['cities','factories','universities','docks','airbases','armies','ships','planes','nukes','missiles','blasts']) {
+      if (Array.isArray(world[name])) S[name] = world[name];
+    }
+    if (Array.isArray(world.pairRel)) S.pairRel = new Map(world.pairRel);
+    if (Array.isArray(world.ai)) S.ai = new Map(world.ai);
+    if (Array.isArray(world.passage)) S.passage = new Set(world.passage);
+    if (Array.isArray(world.aiPassage)) S.aiPassage = new Set(world.aiPassage);
+    S.remotePlayers = world.remotePlayers || {};
+    S.seq = Math.max(S.seq || 1, Number(world.seq) || 1);
+    S.phase = 'play';
+    paint();
+    rebuildBorders();
+    recomputeNeighbours();
+    renderAssets();
     renderHUD();
+    renderArmies();
+    renderShips();
+    renderPlanes();
+    renderRail();
+    renderAlerts();
   }
 
   function broadcastState() {
     if (!S.multiplayer || !S.isHost || !roomChannel || S.phase !== 'play') return;
+    const nationData = (n) => ({
+      id: n.id, name: n.name, baseName: n.baseName, cca2: n.cca2,
+      color: n.color, ideo: n.ideo, ideoStart: n.ideoStart,
+    });
     roomChannel.send({
       type: 'broadcast',
       event: 'state',
       payload: {
-        phase: S.phase,
-        player: S.player,
-        res: S.res,
-        pp: S.pp,
-        rp: S.rp,
-        // Add more key state fields as the system expands
+        phase: 'play',
+        world: {
+          provinces: S.provs.map((p) => ({ id: p.id, owner: p.owner, annexed: p.annexed, takenFrom: p.takenFrom })),
+          nations: [...S.nations.values()].map(nationData),
+          cities: S.cities, factories: S.factories, universities: S.universities,
+          docks: S.docks, airbases: S.airbases, armies: S.armies, ships: S.ships,
+          planes: S.planes, nukes: S.nukes, missiles: S.missiles, blasts: S.blasts,
+          pairRel: [...S.pairRel], ai: [...S.ai], passage: [...S.passage],
+          aiPassage: [...S.aiPassage], remotePlayers: S.remotePlayers || {}, seq: S.seq,
+        },
       },
     });
+  }
+
+  function publishPlayerState() {
+    if (!S.multiplayer || S.isHost || !roomChannel || S.phase !== 'play') return;
+    const payload = playerSyncSnapshot();
+    if (payload) roomChannel.send({ type: 'broadcast', event: 'playerState', payload });
   }
 
   /* ---------------- boot ---------------- */
@@ -6150,12 +6271,15 @@
         if (tm) tm.textContent = `Refreshes in ${fmtCountdown(Math.ceil((S.choicesRefreshAt || 0) - nowSec))}`;
       }
 
-      tickRebellions(nowSec);
-      tickAI();
-      resolveBattles();
+      if (!S.multiplayer || S.isHost) {
+        tickRebellions(nowSec);
+        tickAI();
+        resolveBattles();
+      }
       renderHUD();
       updateClock();
       if (S.multiplayer && S.isHost) broadcastState();
+      else if (S.multiplayer) publishPlayerState();
     }, 1000);
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
