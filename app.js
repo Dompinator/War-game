@@ -50,6 +50,40 @@
     warProdPenalty: 20, // -20% productivity when declaring war
   };
 
+  // How the computer-run nations play. `medium` is a notch above the original AI.
+  const DIFFICULTY = {
+    easy: {
+      label: 'Easy',
+      firstThink: [28, 90], think: [28, 60], budget: 8,
+      income: 0.7, research: 0.7, power: 0.8, eager: 0.7,
+      extraFacts: 0, extraCities: 0, shipsPeace: 2, shipsWar: 2, maxPlanes: 1,
+      troopsPeace: 18, troopsWar: 30, batchPeace: 2, batchWar: 3, extraRecruits: 0,
+      aggression: 0.7, warStart: 150, playerGrace: 240, warCooldown: 100, maxWars: 1, warEdge: 0,
+      attackEdge: 1.0, hesitate: 0.35, cruise: 0.2, peaceAt: 0.3,
+      saves: 0.4, seaStart: 360, tactical: false, allOut: false,
+    },
+    medium: {
+      label: 'Medium',
+      firstThink: [12, 40], think: [14, 32], budget: 10,
+      income: 1.2, research: 1.3, power: 1.15, eager: 1.15,
+      extraFacts: 1, extraCities: 0, shipsPeace: 2, shipsWar: 4, maxPlanes: 2,
+      troopsPeace: 34, troopsWar: 60, batchPeace: 4, batchWar: 7, extraRecruits: 1,
+      aggression: 1.2, warStart: 85, playerGrace: 115, warCooldown: 65, maxWars: 1, warEdge: 0.8,
+      attackEdge: 0.9, hesitate: 0, cruise: 0.1, peaceAt: 0.4,
+      saves: 1, seaStart: 150, tactical: true, allOut: false,
+    },
+    hard: {
+      label: 'Hard',
+      firstThink: [4, 16], think: [7, 14], budget: 24,
+      income: 2, research: 2.5, power: 2, eager: 2,
+      extraFacts: 3, extraCities: 1, shipsPeace: 2, shipsWar: 4, maxPlanes: 4,
+      troopsPeace: 80, troopsWar: 180, batchPeace: 10, batchWar: 20, extraRecruits: 2,
+      aggression: 4, warStart: 50, playerGrace: 90, warCooldown: 35, maxWars: 3, warEdge: 1.15,
+      attackEdge: 1.05, hesitate: 0, cruise: 0, peaceAt: 0.65,
+      saves: 1, seaStart: 75, tactical: true, allOut: true,
+    },
+  };
+
   const RESEARCH_TREE = [
     { id: 'freedom', name: 'Freedom', cost: 0, req: null, x: 42, y: 50, desc: 'Starting liberty — allows cities, factories, universities & basic Jets once bases are built.' },
     { id: 'factory6', name: 'Factory Level 6', cost: 22, req: 'freedom', x: 64, y: 20, desc: 'Unlocks Factory Level 6 upgrade (16 res / 10s).' },
@@ -104,6 +138,7 @@
 
   const S = {
     phase: 'setup',
+    difficulty: 'medium',
     multiplayer: false,
     roomCode: null,
     myId: Math.random().toString(36).slice(2, 10),
@@ -215,6 +250,8 @@
   let mpLastRelationsJson = '';
   let mpLastRailKey = '';
   let mpDrawnBuildingsKey = '';
+  let mpCommandQueue = Promise.resolve();
+  let mpCommandSince = 0; // when the command now on the wire was sent, 0 if none
 
   // Per frame, only slide the markers that are moving. Full redraws happen once per snapshot.
   function scheduleMultiplayerUnitAnimation() {
@@ -268,7 +305,17 @@
     return JSON.stringify([S.cities, S.factories, S.universities, S.docks, S.airbases]
       .map(list => list.map(b => [b.id, b.cid, b.name, b.level, b.active, b.lon, b.lat, b.provId])));
   }
-  async function mpRequest(action, data = {}) {
+  // Commands go out one at a time, so a player's own orders never collide with each other on the server.
+  function mpRequest(action, data = {}) {
+    if (action !== "command") return mpSend(action, data);
+    const result = mpCommandQueue.then(() => {
+      mpCommandSince = performance.now();
+      return mpSend(action, data).finally(() => { mpCommandSince = 0; });
+    });
+    mpCommandQueue = result.catch(() => {});
+    return result;
+  }
+  async function mpSend(action, data) {
     const maxConflictRetries = action === "command" ? 8 : 0;
     for (let attempt = 0; ; attempt++) {
       const response = await fetch(SUPABASE_URL + "/functions/v1/war-game-api", {
@@ -434,10 +481,13 @@
     clearTimeout(mpPollTimer);
     const id = ++mpLoopId;
     const step = async () => {
+      if (id !== mpLoopId) return;
+      // Polling competes with a command for the server's world, so give a command up to 4s of room.
+      if (mpCommandSince && performance.now() - mpCommandSince < 4000) { mpPollTimer = setTimeout(step, 100); return; }
       const began = performance.now();
       const ok = await pollMultiplayer();
       if (id !== mpLoopId) return;
-      mpPollTimer = setTimeout(step, ok ? Math.max(80, 500 - (performance.now() - began)) : 1000);
+      mpPollTimer = setTimeout(step, ok ? Math.max(250, 500 - (performance.now() - began)) : 1000);
     };
     await step();
   }
@@ -448,7 +498,7 @@
         nations: [...S.nations.values()].map(n => ({ id:n.id, name:n.name, cca2:n.cca2, color:n.color, ideo:n.ideo })),
         provinces: S.provs.map(p => ({ pid:p.pid, cid:p.cid, owner:p.owner || p.cid, annexed:false, takenFrom:null, name:p.name, center:p.center }))
       };
-      const result = await mpRequest("start", { map });
+      const result = await mpRequest("start", { map, aiDifficulty: S.difficulty });
       S.player = S.pick;
       applyServerWorld(result.state, Number(result.version));
       toast("Shared Supabase world started", "ok");
@@ -841,6 +891,8 @@
   const myShips = () => S.ships.filter((s) => s.cid === S.player);
   const myPlanes = () => S.planes.filter((p) => p.cid === S.player);
   const myNukes = () => S.nukes.filter((k) => k.cid === S.player);
+  const aiLevel = () => DIFFICULTY[S.difficulty] || DIFFICULTY.medium;
+  const between = ([lo, hi]) => lo + Math.random() * (hi - lo);
   const rateOf = (f) => CONFIG.rate[clamp(f.level, 1, 6) - 1];
   const uniRateOf = (u) => CONFIG.uniRate[clamp(u.level, 1, 6) - 1];
   const prodMult = () => Math.max(0, (S.productivity ?? 100) / 100);
@@ -5379,9 +5431,47 @@
     $('#turnStamp').textContent = `${m}:${ss}`;
   }
 
+  /** send one idle ship to open water off another coast within range */
+  function aiCruise(ships) {
+    const sh = ships.find((s) => !s.moving && !s.battling && !s.boardingArmyId && !(s.cargo && s.cargo.inf > 0));
+    if (!sh) return;
+    const near = S.provs.filter((p) => {
+      const d = dist(sh.lon, sh.lat, p.center[0], p.center[1]);
+      return d > 6 && d < 40;
+    });
+    for (let i = 0; i < 4 && near.length; i++) {
+      const coast = getProvCoast(near[Math.floor(Math.random() * near.length)]);
+      if (!coast.length) continue;
+      const [lon, lat] = coast[Math.floor(Math.random() * coast.length)].sea;
+      sailShip(sh, lon, lat);
+      return;
+    }
+  }
+
+  /** hard AI: buy a warhead and drop it where the enemy has the most to lose */
+  function aiStrategicStrike(cid, ai, nowSec, myWars, usableAirbases) {
+    if (!ai.research.nuke || !usableAirbases.length || !myWars.length) return;
+    if (nowSec < (ai.nukeCooldown || 0) || ai.res < CONFIG.nukeCost + 60) return;
+    const enemies = myWars.filter((id) => id !== S.player || nowSec >= aiLevel().playerGrace * 3);
+    const value = new Map();
+    const add = (p, v) => { if (p && enemies.includes(p.owner)) value.set(p, (value.get(p) || 0) + v); };
+    for (const b of [...S.cities, ...S.factories]) add(buildingProv(b), 10);
+    for (const a of S.armies) if (enemies.includes(a.cid)) add(armyProv(a), a.inf);
+    for (const a of S.armies) if (a.cid === cid) value.delete(armyProv(a)); // never hit our own troops
+    const best = [...value].sort((x, y) => y[1] - x[1])[0];
+    if (!best || best[1] < 15) return;
+    const [target] = best;
+    const base = usableAirbases[0];
+    ai.res -= CONFIG.nukeCost;
+    ai.nukeCooldown = nowSec + 150;
+    launchNuke({ id: `nk${S.seq++}`, cid, baseId: base.id, lon: base.lon, lat: base.lat }, target.center[0], target.center[1], target);
+  }
+
   function aiStep(cid, ai, nowSec) {
     const owned = S.provs.filter((p) => p.owner === cid);
     if (owned.length === 0) return;
+    const L = aiLevel();
+    const chance = (p) => Math.random() < p * L.eager;
 
     const cities = S.cities.filter((c) => c.cid === cid);
     const facts = S.factories.filter((f) => f.cid === cid);
@@ -5403,8 +5493,20 @@
     if (!ai.research) {
       ai.research = { freedom: true, factory6: !!ai.research6, uni6: false, docks: false, airbase: false, fighter: false, nuke: false };
     }
+    // Coastal nations that have a university learn seafaring after a while, sooner on harder levels
+    if (!ai.research.docks && unis.length && coastalOwned.length > 0 && nowSec >= L.seaStart) ai.research.docks = true;
+
     // Spend AI RP earned from Universities in priority order
-    if (!ai.research.docks && coastalOwned.length > 0 && ai.rp >= CONFIG.docksRP) {
+    if (L.allOut) {
+      // war technology first
+      const order = [['docks', CONFIG.docksRP], ['airbase', CONFIG.airbaseRP], ['nuke', CONFIG.nukeRP], ['fighter', CONFIG.fighterRP], ['factory6', CONFIG.lvl6RP], ['uni6', CONFIG.uniLvl6RP]];
+      const next = order.find(([id]) => !ai.research[id] && (id !== 'docks' || coastalOwned.length > 0));
+      if (next && ai.rp >= next[1]) {
+        ai.rp -= next[1];
+        ai.research[next[0]] = true;
+        if (next[0] === 'factory6') ai.research6 = true;
+      }
+    } else if (!ai.research.docks && coastalOwned.length > 0 && ai.rp >= CONFIG.docksRP) {
       ai.rp -= CONFIG.docksRP;
       ai.research.docks = true;
     } else if (!ai.research.factory6 && ai.rp >= CONFIG.lvl6RP) {
@@ -5428,9 +5530,13 @@
     let needPaint = false;
     let acted = false; // realistic pace: at most 1 build, upgrade, or recruitment action per think step
 
+    // Put money aside for the buildings that open up research and the sea, keeping a small guard
+    const navyGap = !unis.length || (ai.research.docks && coastalOwned.length > 0 && !docks.length) || (usableDocks.length > 0 && !ships.length);
+    const saving = nowSec >= L.seaStart && navyGap && facts.length >= 1 && cities.length >= 1 && (!myWars.length || infOf(cid) >= 25) && (ai.saveRoll ??= Math.random()) < L.saves; // easy: only some nations plan ahead
+
     // 1. Build factories to survive & earn resources (first factory always comes first)
-    const maxFacts = clamp(Math.ceil(owned.length / 4) + 1, 2, 4);
-    if (!acted && ai.res >= CONFIG.factoryCost && (facts.length === 0 || (usableCities.length >= 1 && facts.length < maxFacts && ai.res >= 110 && Math.random() < 0.45))) {
+    const maxFacts = clamp(Math.ceil(owned.length / 4) + 1, 2, 4) + L.extraFacts;
+    if (!acted && ai.res >= CONFIG.factoryCost && (facts.length === 0 || (!saving && usableCities.length >= 1 && facts.length < maxFacts && ai.res >= 110 && chance(0.45)))) {
       const p = owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
       const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
@@ -5446,8 +5552,8 @@
     }
 
     // 2. Build first city (and later extra cities) so AI can recruit infantry
-    const maxCities = clamp(Math.ceil(owned.length / 6), 1, 3);
-    if (!acted && ai.res >= CONFIG.cityCost && facts.length >= 1 && cities.length < maxCities) {
+    const maxCities = clamp(Math.ceil(owned.length / 6), 1, 3) + L.extraCities;
+    if (!acted && ai.res >= CONFIG.cityCost && facts.length >= 1 && cities.length < maxCities && !(saving && cities.length)) {
       const p = owned.find((q) => q.capital) || owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
       const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
@@ -5464,7 +5570,7 @@
 
     // 2b. Build Universities to earn RP and upgrade them
     const maxUnis = owned.length >= 10 ? 2 : 1;
-    if (!acted && facts.length >= 1 && cities.length >= 1 && unis.length < maxUnis && ai.res >= CONFIG.uniCost + 25 && Math.random() < 0.35) {
+    if (!acted && facts.length >= 1 && cities.length >= 1 && unis.length < maxUnis && ((saving && !unis.length && ai.res >= CONFIG.uniCost) || (!saving && ai.res >= CONFIG.uniCost + 25 && chance(0.35)))) {
       const p = owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
       const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.55);
@@ -5478,7 +5584,7 @@
         acted = true;
       }
     }
-    if (!acted && usableUnis.length > 0 && Math.random() < 0.32) {
+    if (!acted && !saving && usableUnis.length > 0 && chance(0.32)) {
       const upU = usableUnis.find((u) => u.level < 5 || (u.level === 5 && ai.research.uni6));
       if (upU) {
         const next = upU.level + 1;
@@ -5493,7 +5599,7 @@
     }
 
     // 3. Upgrade an existing usable factory when prosperous
-    if (!acted && usableFacts.length > 0 && cities.length > 0 && Math.random() < 0.45) {
+    if (!acted && !saving && usableFacts.length > 0 && cities.length > 0 && chance(0.45)) {
       const upTarget = usableFacts.find((f) => f.level < 5 || (f.level === 5 && ai.research.factory6));
       if (upTarget) {
         const next = upTarget.level + 1;
@@ -5509,7 +5615,7 @@
 
     // 4. Build a dock on coast (requires Docks research) & recruit navy (ships)
     const wantDocks = coastalOwned.length >= 8 ? 2 : 1;
-    if (!acted && ai.research.docks && cities.length >= 1 && facts.length >= 1 && coastalOwned.length > 0 && docks.length < wantDocks && ai.res >= CONFIG.dockCost + (docks.length ? 90 : 25) && Math.random() < (docks.length ? 0.14 : 0.34)) {
+    if (!acted && ai.research.docks && cities.length >= 1 && facts.length >= 1 && coastalOwned.length > 0 && docks.length < wantDocks && ((saving && !docks.length && ai.res >= CONFIG.dockCost) || (!saving && ai.res >= CONFIG.dockCost + (docks.length ? 90 : 25) && chance(docks.length ? 0.14 : 0.34)))) {
       const p = coastalOwned[Math.floor(Math.random() * coastalOwned.length)];
       const coast = getProvCoast(p);
       if (coast.length) {
@@ -5532,8 +5638,8 @@
         }
       }
     }
-    const maxShips = myWars.length ? 3 : 2;
-    if (!acted && usableDocks.length > 0 && ships.length < maxShips && ai.res >= CONFIG.navyCost + 20 && Math.random() < (myWars.length ? 0.48 : 0.32)) {
+    const maxShips = myWars.length ? L.shipsWar : L.shipsPeace;
+    if (!acted && usableDocks.length > 0 && ships.length < maxShips && ((saving && !ships.length && ai.res >= CONFIG.navyCost) || (!saving && ai.res >= CONFIG.navyCost + 20 && chance(myWars.length ? 0.48 : 0.32)))) {
       ai.res -= CONFIG.navyCost;
       const d = usableDocks[Math.floor(Math.random() * usableDocks.length)];
       const ship = spawnShip(d);
@@ -5543,7 +5649,7 @@
     }
 
     // 4b. Build Airbase (if researched) & recruit Jets / Fighter Jets
-    if (!acted && ai.research.airbase && airbases.length < 1 && ai.res >= CONFIG.airbaseCost + 30 && Math.random() < 0.3) {
+    if (!acted && !saving && ai.research.airbase && airbases.length < 1 && ai.res >= CONFIG.airbaseCost + 30 && chance(0.3)) {
       const p = owned[Math.floor(Math.random() * owned.length)];
       const [lon, lat] = spawnPointInProvince(p, p.center);
       const near = [...S.cities, ...S.factories, ...S.universities, ...S.docks, ...S.airbases].some((o) => dist(o.lon, o.lat, lon, lat) < 0.6);
@@ -5557,7 +5663,7 @@
         acted = true;
       }
     }
-    if (!acted && usableAirbases.length > 0 && planes.length < 2 && Math.random() < 0.35) {
+    if (!acted && !saving && usableAirbases.length > 0 && planes.length < L.maxPlanes && chance(0.35)) {
       const ab = usableAirbases[0];
       if (ai.research.fighter && ai.res >= CONFIG.fighterCost + 25) {
         ai.res -= CONFIG.fighterCost;
@@ -5573,8 +5679,8 @@
     }
 
     // 5. Gradually recruit infantry ONLY at usable cities (not locked out by active war occupation)
-    if (!acted && usableCities.length > 0 && ai.res >= CONFIG.infCost * 2 && (armies.length < 3 || infOf(cid) < (myWars.length ? 45 : 28))) {
-      const maxBatch = myWars.length ? 5 : 3;
+    if (!acted && (!saving || infOf(cid) < 16) && usableCities.length > 0 && ai.res >= CONFIG.infCost * 2 && (armies.length < 3 || infOf(cid) < (myWars.length ? L.troopsWar : L.troopsPeace))) {
+      const maxBatch = myWars.length ? L.batchWar : L.batchPeace;
       const count = Math.min(maxBatch, Math.floor((ai.res - 25) / CONFIG.infCost));
       if (count >= 1) {
         const c = usableCities[Math.floor(Math.random() * usableCities.length)];
@@ -5598,6 +5704,21 @@
         }
       }
     }
+
+    // 5b. Stronger AI keeps raising troops in the same turn instead of sitting on its money
+    for (let i = 0; i < L.extraRecruits && !saving; i++) {
+      const target = myWars.length ? L.troopsWar : L.troopsPeace;
+      const reserve = myWars.length ? 25 : 110; // peacetime savings go towards buildings
+      const count = Math.min(L.batchWar, Math.floor((ai.res - reserve) / CONFIG.infCost), Math.ceil(target - infOf(cid)));
+      if (count < 1 || !usableCities.length) break;
+      const c = usableCities[Math.floor(Math.random() * usableCities.length)];
+      const p = buildingProv(c);
+      if (!p || p.owner !== cid) continue;
+      ai.res -= count * CONFIG.infCost;
+      spawnInfantry(c.lon, c.lat, count, p, cid);
+      needPaint = true;
+    }
+    if (L.allOut) aiStrategicStrike(cid, ai, nowSec, myWars, usableAirbases);
 
     // 6. Occasional ideology shift
     if (nowSec >= ai.ideoCooldown) {
@@ -5645,11 +5766,11 @@
       }
     }
 
-    if (myWars.length === 0 && nowSec > 90 && nowSec >= ai.warCooldown && armies.length > 0 && infOf(cid) >= 12) {
+    if (myWars.length < L.maxWars && nowSec > L.warStart && nowSec >= ai.warCooldown && armies.length > 0 && infOf(cid) >= 12 * (myWars.length + 1)) {
       const wCost = ideoCost(n.ideo, 'war');
       if (ai.pp >= wCost) {
         const aggr = n.ideo === 'nationalist' ? 0.11 : n.ideo === 'communist' ? 0.08 : n.ideo === 'nonaligned' ? 0.045 : 0.025;
-        if (Math.random() < aggr) {
+        if (Math.random() < aggr * L.aggression) {
           const refPt = owned[0].center;
           const candIds = new Set([...nb, ...(S.countryNb.get(cid) || [])]);
           // Coastal powers with ships can also wage overseas wars against other coastal nations
@@ -5661,7 +5782,7 @@
               const otherCoast = S.provs.find((p) => p.owner === other && getProvCoast(p).length > 0);
               if (!otherCoast) continue;
               const d = dist(refPt[0], refPt[1], otherCoast.center[0], otherCoast.center[1]);
-              if (d < 44) seaTargets.push({ other, d });
+              if (d < (L.allOut ? 110 : 44)) seaTargets.push({ other, d });
             }
             seaTargets.sort((a, b) => a.d - b.d);
             for (const st of seaTargets.slice(0, 4)) candIds.add(st.other);
@@ -5670,14 +5791,20 @@
           const targets = [...candIds].filter((other) => {
             if (other === cid || getRel(cid, other) !== 'neutral') return false;
             if (ownedBy(other) === 0) return false;
-            if (other === S.player && nowSec < 120) return false;
+            if (other === S.player && nowSec < L.playerGrace) return false;
+            // tactical nations only start fights they can expect to win
+            if (L.warEdge && militaryStrengthOf(cid) < militaryStrengthOf(other) * L.warEdge) return false;
             return true;
           });
           if (targets.length) {
-            targets.sort((x, y) => ideoAffinity(n.ideo, nation(x).ideo) - ideoAffinity(n.ideo, nation(y).ideo));
-            const tgtId = targets[Math.floor(Math.random() * Math.min(3, targets.length))];
+            // hard AI picks the weakest prey, others mostly follow ideology
+            const appeal = L.allOut
+              ? new Map(targets.map((t) => [t, militaryStrengthOf(t) + ownedBy(t) * 2 - (nb.has(t) ? 15 : 0) + ideoAffinity(n.ideo, nation(t).ideo) * 20]))
+              : new Map(targets.map((t) => [t, ideoAffinity(n.ideo, nation(t).ideo)]));
+            targets.sort((x, y) => appeal.get(x) - appeal.get(y));
+            const tgtId = targets[Math.floor(Math.random() * Math.min(L.allOut ? 2 : 3, targets.length))];
             ai.pp -= wCost;
-            ai.warCooldown = nowSec + 65;
+            ai.warCooldown = nowSec + L.warCooldown;
             setRel(cid, tgtId, 'war');
             if (tgtId === S.player) {
               pushLog(`${n.name} declares war on you!`, 'war');
@@ -5815,7 +5942,9 @@
       const targetCid = myWars[0];
       const idleArmies = armies.filter((a) => !a.moving && !a.battling && !a.boardingShipId);
       const reservedShips = new Set();
+      const claimed = new Set(); // provinces another army was already sent to this turn
       for (const a of idleArmies) {
+        if (Math.random() < L.hesitate) continue; // slower AI leaves some armies waiting
         const enemyArmies = S.armies.filter((e) => myWars.includes(e.cid) && !e.battling);
         const enemyProvs = S.provs.filter((p) => myWars.includes(p.owner));
         if (!enemyProvs.length) continue;
@@ -5823,9 +5952,13 @@
         // attack weaker/nearby enemy army or march into closest enemy province
         let picked = false;
         if (enemyArmies.length) {
-          enemyArmies.sort((x, y) => dist(a.lon, a.lat, x.lon, x.lat) - dist(a.lon, a.lat, y.lon, y.lat));
-          const closestEnemy = enemyArmies[0];
-          if (dist(a.lon, a.lat, closestEnemy.lon, closestEnemy.lat) < 12 && armyStrength(a) >= armyStrength(closestEnemy) * 0.85) {
+          // tactical nations deal with invaders on their own land before anything else
+          const invading = (e) => L.tactical && (armyProv(e) || {}).owner === cid;
+          const reach = (e) => dist(a.lon, a.lat, e.lon, e.lat) - (invading(e) ? 8 : 0);
+          enemyArmies.sort((x, y) => reach(x) - reach(y));
+          const prey = enemyArmies.find((e) => dist(a.lon, a.lat, e.lon, e.lat) < 12 && armyStrength(a) >= armyStrength(e) * L.attackEdge);
+          const closestEnemy = L.tactical ? prey : enemyArmies[0] === prey ? prey : null;
+          if (closestEnemy) {
             const p = findPath([a.lon, a.lat], [closestEnemy.lon, closestEnemy.lat], cid);
             if (p && p.length >= 2) {
               a.targetArmyId = closestEnemy.id;
@@ -5835,14 +5968,26 @@
           }
         }
         if (!picked) {
-          enemyProvs.sort((x, y) => dist(a.lon, a.lat, x.center[0], x.center[1]) - dist(a.lon, a.lat, y.center[0], y.center[1]));
-          for (const ep of enemyProvs.slice(0, 6)) {
-            if (march(a, ep.center[0], ep.center[1])) { picked = true; break; }
+          // tactical nations value capitals, cities and factories, and spread their armies out
+          const worth = (p) => {
+            let score = dist(a.lon, a.lat, p.center[0], p.center[1]);
+            if (!L.tactical) return score;
+            if (p.capital) score -= 2.5;
+            if (prized.has(p.pid)) score -= 3;
+            if (claimed.has(p.pid)) score += 4;
+            return score;
+          };
+          const prized = new Set(L.tactical ? [...S.cities, ...S.factories, ...S.airbases].filter((b) => myWars.includes(b.cid)).map((b) => b.provId) : []);
+          const ranked = enemyProvs.map((p) => [worth(p), p]).sort((x, y) => x[0] - y[0]);
+          for (const [, ep] of ranked.slice(0, 6)) {
+            if (march(a, ep.center[0], ep.center[1])) { picked = true; claimed.add(ep.pid); break; }
           }
         }
         // if landlocked from enemy, embark onto an idle empty AI ship
         if (!picked && ships.length > 0) {
-          const emptyShip = ships.find((s) => !reservedShips.has(s.id) && !s.moving && !s.battling && !s.boardingArmyId && (!s.cargo || s.cargo.inf <= 0));
+          const free = ships.filter((s) => !reservedShips.has(s.id) && !s.moving && !s.battling && !s.boardingArmyId && (!s.cargo || s.cargo.inf <= 0));
+          if (L.tactical) free.sort((x, y) => dist(a.lon, a.lat, x.lon, x.lat) - dist(a.lon, a.lat, y.lon, y.lat));
+          const emptyShip = free[0];
           if (emptyShip && orderEmbark(a, emptyShip)) {
             reservedShips.add(emptyShip.id);
           }
@@ -5884,6 +6029,14 @@
             continue;
           }
         }
+        if (L.tactical) {
+          const eShips = S.ships.filter((x) => myWars.includes(x.cid) && shipStrength(x) > 0 && planeStrength(pl) >= shipStrength(x));
+          eShips.sort((x, y) => dist(pl.lon, pl.lat, x.lon, x.lat) - dist(pl.lon, pl.lat, y.lon, y.lat));
+          if (eShips.length && dist(pl.lon, pl.lat, eShips[0].lon, eShips[0].lat) < 40) {
+            orderAttackWithPlane(pl, eShips[0], 'ship');
+            continue;
+          }
+        }
         if (eArmies.length) {
           eArmies.sort((x, y) => dist(pl.lon, pl.lat, x.lon, x.lat) - dist(pl.lon, pl.lat, y.lon, y.lat));
           if (dist(pl.lon, pl.lat, eArmies[0].lon, eArmies[0].lat) < 40) {
@@ -5895,7 +6048,7 @@
       // AI-vs-AI peace treaties: losing / poor-state countries propose peace, winner can accept or decline
       if (targetCid !== S.player) {
         const wc = warCondition(cid, targetCid);
-        if ((wc.poor >= 0.38 || wc.warScore >= 0.45) && Math.random() < 0.08) {
+        if ((wc.poor >= L.peaceAt || (!L.allOut && wc.warScore >= 0.45)) && Math.random() < 0.08) {
           const rev = warCondition(targetCid, cid);
           // Winner declines if dominating & healthy, accepts if tired/in poor state or already gained enough
           const acceptOdds = clamp(0.28 + rev.poor * 0.52 + (wc.capturedFromTarget >= 0.5 ? 0.30 : 0) - Math.max(0, -rev.warScore) * 0.25, 0.08, 0.92);
@@ -5934,6 +6087,8 @@
         }
       }
     }
+    // Peace time: now and then a ship sets off to visit somewhere else
+    if (!myWars.length && Math.random() < L.cruise) aiCruise(ships);
 
     if (needPaint) renderAssets();
   }
@@ -6079,17 +6234,19 @@
     // 1. Update AI PP (RP is produced strictly by Universities)
     for (const [cid, ai] of S.ai) {
       if (cid === S.player) continue;
-      ai.ppAcc += 1;
+      ai.ppAcc += aiLevel().power;
       while (ai.ppAcc >= CONFIG.ppEvery) { ai.ppAcc -= CONFIG.ppEvery; ai.pp += 1; }
     }
 
-    // 2. Staggered AI decisions at realistic pace
-    let budget = 8;
-    for (const [cid, ai] of S.ai) {
-      if (cid === S.player || nowSec < ai.nextThink) continue;
-      ai.nextThink = nowSec + 18 + Math.random() * 24;
+    // 2. Staggered AI decisions, longest-waiting nations first
+    const L = aiLevel();
+    const due = [...S.ai].filter(([cid, ai]) => cid !== S.player && nowSec >= ai.nextThink)
+      .sort((x, y) => x[1].nextThink - y[1].nextThink);
+    const began = performance.now();
+    for (const [cid, ai] of due.slice(0, L.budget)) {
+      ai.nextThink = nowSec + between(L.think);
       aiStep(cid, ai, nowSec);
-      if (--budget <= 0) break;
+      if (performance.now() - began > 60) break; // keep the game responsive; the rest go next second
     }
   }
 
@@ -6195,7 +6352,7 @@
           rpAcc: 0,
           research6: false,
           research: { freedom: true, factory6: false, uni6: false, docks: false, airbase: false, fighter: false, nuke: false },
-          nextThink: 14 + Math.random() * 46,
+          nextThink: between(aiLevel().firstThink),
           warCooldown: 0,
           allyCooldown: 45 + Math.random() * 90,
           ideoCooldown: 45 + Math.random() * 130,
@@ -6639,6 +6796,22 @@
     if (payload) roomChannel.send({ type: 'broadcast', event: 'playerState', payload });
   }
 
+  /* ---------------- difficulty ---------------- */
+  function chooseDifficulty(onPick, onBack, note = '') {
+    const menu = $('#difficultyMenu');
+    menu.hidden = false;
+    $('#difficultyNote').textContent = note;
+    $('#difficultyBack').hidden = !onBack;
+    $('#difficultyBack').onclick = () => { menu.hidden = true; onBack(); };
+    for (const b of menu.querySelectorAll('[data-difficulty]')) {
+      b.onclick = () => {
+        S.difficulty = b.dataset.difficulty;
+        menu.hidden = true;
+        onPick();
+      };
+    }
+  }
+
   /* ---------------- boot ---------------- */
   function boot() {
     initData();
@@ -6655,13 +6828,15 @@
 
     // Menu handlers
     $('#btnSingle').addEventListener('click', () => {
-      document.body.classList.remove('menu-open');
       $('#mainMenu').hidden = true;
-      $('#setup').hidden = false;
-      $('#lobbyInfo').hidden = true;
-      $('#startGame').hidden = false;
-      document.body.classList.add('setup-open');
-      setHint('Pick a nation to begin — click the map or the list', true);
+      chooseDifficulty(() => {
+        document.body.classList.remove('menu-open');
+        $('#setup').hidden = false;
+        $('#lobbyInfo').hidden = true;
+        $('#startGame').hidden = false;
+        document.body.classList.add('setup-open');
+        setHint('Pick a nation to begin — click the map or the list', true);
+      }, () => { $('#mainMenu').hidden = false; });
     });
     $('#btnMulti').addEventListener('click', () => {
       $('#mainMenu').hidden = true;
@@ -6678,7 +6853,8 @@
         mpSessionToken = created.token; mpRoomId = created.roomId;
         S.roomCode = created.code; S.multiplayer = true;
         $('#roomCode').textContent = created.code; $('#roomInfo').hidden = false;
-        await joinRoom(created.code, true);
+        $('#multiMenu').hidden = true;
+        chooseDifficulty(() => joinRoom(created.code, true), null, `Room code: ${created.code}`);
       } catch (e) { alert(e.message); }
     });
     $('#btnJoinRoom').addEventListener('click', async () => {
@@ -6744,7 +6920,7 @@
           gained += amt;
         } else {
           const ai = S.ai.get(f.cid);
-          if (ai) ai.res += amt / 10;
+          if (ai) ai.res += (amt / 10) * aiLevel().income;
         }
         f.acc = (f.acc || 0) + 1;
         if (f.acc >= 10) {
@@ -6768,7 +6944,7 @@
             fxGain(u.lon, u.lat, `+${amt} RP`);
           } else {
             const ai = S.ai.get(u.cid);
-            if (ai) ai.rp += amt;
+            if (ai) ai.rp += amt * aiLevel().research;
           }
         }
       }

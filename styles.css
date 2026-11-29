@@ -1568,3 +1568,7 @@ body.menu-open .hud,
 body.menu-open .setup {
   visibility: hidden;
 }
+
+/* AI difficulty choices */
+.menu-buttons .difficulty-opt { flex-direction: column; gap: 2px; height: auto; padding: 10px 14px; }
+.difficulty-opt span { font-size: 11px; color: var(--muted); text-transform: none; letter-spacing: normal; }
