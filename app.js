@@ -7850,6 +7850,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       area: n.area || 10,
       ...(n.customFlags && Object.keys(n.customFlags).length ? { customFlags: { ...n.customFlags } } : {}),
       ...(n.customFlagSpecs && Object.keys(n.customFlagSpecs).length ? { customFlagSpecs: JSON.parse(JSON.stringify(n.customFlagSpecs)) } : {}),
+      ...(n.customSimpleSpecs && Object.keys(n.customSimpleSpecs).length ? { customSimpleSpecs: JSON.parse(JSON.stringify(n.customSimpleSpecs)) } : {}),
       ...(n.customColors && Object.keys(n.customColors).length ? { customColors: { ...n.customColors } } : {}),
       ...(n.customNames && Object.keys(n.customNames).length ? { customNames: { ...n.customNames } } : {}),
     }));
@@ -7886,6 +7887,9 @@ create policy "Public insert community_maps" on public.community_maps for insert
       const customFlagSpecs = item.customFlagSpecs && typeof item.customFlagSpecs === 'object'
         ? JSON.parse(JSON.stringify(item.customFlagSpecs))
         : undefined;
+      const customSimpleSpecs = item.customSimpleSpecs && typeof item.customSimpleSpecs === 'object'
+        ? JSON.parse(JSON.stringify(item.customSimpleSpecs))
+        : undefined;
       const customColors = item.customColors && typeof item.customColors === 'object' ? { ...item.customColors } : undefined;
       const customNames = item.customNames && typeof item.customNames === 'object' ? { ...item.customNames } : undefined;
       const resolvedCol = (customColors && customColors[startIdeo]) || String(item.color || '#6f9f8c');
@@ -7904,6 +7908,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         baseEl,
         ...(customFlags ? { customFlags } : {}),
         ...(customFlagSpecs ? { customFlagSpecs } : {}),
+        ...(customSimpleSpecs ? { customSimpleSpecs } : {}),
         ...(customColors ? { customColors } : {}),
         ...(customNames ? { customNames } : {}),
       });
@@ -8196,45 +8201,292 @@ create policy "Public insert community_maps" on public.community_maps for insert
     return makeFlagTemplateSpec('nonaligned', baseHex);
   }
 
+  /* ---------------- Simple (Classic) Flag Helpers ---------------- */
+  const FLAG_SIMPLE_LAYOUTS = [
+    { id: 'h-tricolor', label: 'Horizontal Tricolor' },
+    { id: 'v-tricolor', label: 'Vertical Tricolor' },
+    { id: 'h-bicolor', label: 'Horizontal Bicolor' },
+    { id: 'v-bicolor', label: 'Vertical Bicolor' },
+    { id: 'nordic', label: 'Nordic Cross' },
+    { id: 'cross', label: 'Centered Cross' },
+    { id: 'saltire', label: 'Saltire (Diagonal X)' },
+    { id: 'canton', label: 'Canton & Stripes' },
+    { id: 'chevron', label: 'Hoist Triangle' },
+    { id: 'diagonal', label: 'Diagonal Sash' },
+    { id: 'solid', label: 'Solid Field' },
+  ];
+
+  const FLAG_SIMPLE_EMBLEMS = [
+    { id: 'none', label: 'None' },
+    { id: 'star', label: '5-Point Star' },
+    { id: 'circle', label: 'Sun / Disc' },
+    { id: 'ringstar', label: 'Ring & Star' },
+    { id: 'diamond', label: 'Diamond Crest' },
+    { id: 'shield', label: 'State Shield' },
+    { id: 'crescent', label: 'Crescent & Star' },
+    { id: 'hammer-sickle', label: 'Hammer & Sickle' },
+    { id: 'eagle', label: 'Winged Emblem' },
+  ];
+
+  const IDEO_SIMPLE_FLAG_PRESETS = {
+    democratic: { layout: 'h-tricolor', c1: '#1d4e89', c2: '#f4f7fb', c3: '#2a6f97', emblem: 'ringstar', ec: '#f4f7fb', pos: 'center' },
+    communist: { layout: 'solid', c1: '#9f1d18', c2: '#d8a648', c3: '#74110e', emblem: 'hammer-sickle', ec: '#f5cf5b', pos: 'canton' },
+    nationalist: { layout: 'cross', c1: '#1a1d22', c2: '#d8a648', c3: '#7c2019', emblem: 'diamond', ec: '#f4e4b8', pos: 'center' },
+    nonaligned: { layout: 'v-bicolor', c1: '#235946', c2: '#ece5d5', c3: '#d8a648', emblem: 'circle', ec: '#d8a648', pos: 'center' },
+  };
+
+  function defaultSimpleSpecForIdeology(n, ideo) {
+    const def = IDEO_SIMPLE_FLAG_PRESETS[ideo] || IDEO_SIMPLE_FLAG_PRESETS.nonaligned;
+    return {
+      ...def,
+      c1: ideo === (n?.ideoStart || n?.ideo) ? colorToHex(n?.color || def.c1) : def.c1,
+    };
+  }
+
+  function buildSimpleFlagSvgDataUrl(spec) {
+    const W = FLAG_W;
+    const H = FLAG_H;
+    const { layout, c1, c2, c3, emblem, ec, pos } = spec;
+    let bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>`;
+    if (layout === 'h-tricolor') {
+      bg = `<rect width="${W}" height="${(H / 3).toFixed(1)}" y="0" fill="${esc(c1)}"/>
+        <rect width="${W}" height="${(H / 3).toFixed(1)}" y="${(H / 3).toFixed(1)}" fill="${esc(c2)}"/>
+        <rect width="${W}" height="${(H / 3 + 0.5).toFixed(1)}" y="${((H * 2) / 3).toFixed(1)}" fill="${esc(c3)}"/>`;
+    } else if (layout === 'v-tricolor') {
+      bg = `<rect width="${(W / 3).toFixed(1)}" height="${H}" x="0" fill="${esc(c1)}"/>
+        <rect width="${(W / 3).toFixed(1)}" height="${H}" x="${(W / 3).toFixed(1)}" fill="${esc(c2)}"/>
+        <rect width="${(W / 3 + 0.5).toFixed(1)}" height="${H}" x="${((W * 2) / 3).toFixed(1)}" fill="${esc(c3)}"/>`;
+    } else if (layout === 'h-bicolor') {
+      bg = `<rect width="${W}" height="40" y="0" fill="${esc(c1)}"/><rect width="${W}" height="40" y="40" fill="${esc(c2)}"/>`;
+    } else if (layout === 'v-bicolor') {
+      bg = `<rect width="60" height="${H}" x="0" fill="${esc(c1)}"/><rect width="60" height="${H}" x="60" fill="${esc(c2)}"/>`;
+    } else if (layout === 'nordic') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <rect x="33" y="0" width="18" height="${H}" fill="${esc(c3)}"/><rect x="0" y="31" width="${W}" height="18" fill="${esc(c3)}"/>
+        <rect x="36" y="0" width="12" height="${H}" fill="${esc(c2)}"/><rect x="0" y="34" width="${W}" height="12" fill="${esc(c2)}"/>`;
+    } else if (layout === 'cross') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <rect x="51" y="0" width="18" height="${H}" fill="${esc(c3)}"/><rect x="0" y="31" width="${W}" height="18" fill="${esc(c3)}"/>
+        <rect x="54" y="0" width="12" height="${H}" fill="${esc(c2)}"/><rect x="0" y="34" width="${W}" height="12" fill="${esc(c2)}"/>`;
+    } else if (layout === 'saltire') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <line x1="0" y1="0" x2="${W}" y2="${H}" stroke="${esc(c3)}" stroke-width="18"/>
+        <line x1="${W}" y1="0" x2="0" y2="${H}" stroke="${esc(c3)}" stroke-width="18"/>
+        <line x1="0" y1="0" x2="${W}" y2="${H}" stroke="${esc(c2)}" stroke-width="11"/>
+        <line x1="${W}" y1="0" x2="0" y2="${H}" stroke="${esc(c2)}" stroke-width="11"/>`;
+    } else if (layout === 'canton') {
+      let stripes = '';
+      for (let i = 0; i < 7; i++) {
+        stripes += `<rect x="0" y="${(i * (H / 7)).toFixed(2)}" width="${W}" height="${(H / 7 + 0.4).toFixed(2)}" fill="${i % 2 === 0 ? esc(c1) : esc(c2)}"/>`;
+      }
+      bg = `${stripes}<rect x="0" y="0" width="54" height="45.8" fill="${esc(c3)}"/>`;
+    } else if (layout === 'chevron') {
+      bg = `<rect width="${W}" height="40" y="0" fill="${esc(c1)}"/><rect width="${W}" height="40" y="40" fill="${esc(c2)}"/>
+        <polygon points="0,0 56,40 0,80" fill="${esc(c3)}"/>`;
+    } else if (layout === 'diagonal') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <polygon points="0,80 120,0 120,80" fill="${esc(c2)}"/>
+        <line x1="0" y1="${H}" x2="${W}" y2="0" stroke="${esc(c3)}" stroke-width="18"/>`;
+    }
+    const ex = pos === 'canton' ? 27 : pos === 'hoist' ? 25 : 60;
+    const ey = pos === 'canton' ? 22 : 40;
+    const starPts = (cx, cy, ro, ri) => {
+      const pts = [];
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const r = i % 2 === 0 ? ro : ri;
+        pts.push(`${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`);
+      }
+      return pts.join(' ');
+    };
+    let emb = '';
+    if (emblem === 'star') {
+      emb = `<polygon points="${starPts(ex, ey, 14, 5.8)}" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'circle') {
+      emb = `<circle cx="${ex}" cy="${ey}" r="14" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'ringstar') {
+      emb = `<circle cx="${ex}" cy="${ey}" r="14.5" fill="none" stroke="${esc(ec)}" stroke-width="2.8"/>
+        <polygon points="${starPts(ex, ey, 9.5, 4)}" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'diamond') {
+      emb = `<polygon points="${ex},${ey - 15} ${ex + 13},${ey} ${ex},${ey + 15} ${ex - 13},${ey}" fill="${esc(ec)}"/>
+        <circle cx="${ex}" cy="${ey}" r="4.5" fill="${esc(c1)}"/>`;
+    } else if (emblem === 'shield') {
+      emb = `<path d="M${ex - 11},${ey - 12} h22 v11 c0,8 -11,13 -11,13 s-11,-5 -11,-13 z" fill="${esc(ec)}" stroke="${esc(c1)}" stroke-width="1.5"/>`;
+    } else if (emblem === 'crescent') {
+      emb = `<circle cx="${ex - 2}" cy="${ey}" r="13" fill="${esc(ec)}"/>
+        <circle cx="${ex + 2.8}" cy="${ey}" r="10.2" fill="${esc(c1)}"/>
+        <polygon points="${starPts(ex + 7.5, ey, 5.2, 2.1)}" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'hammer-sickle') {
+      emb = `<g transform="translate(${ex} ${ey}) scale(0.95)" fill="${esc(ec)}">
+        <path d="M -4.2 5.2 C 3.8 8.2 10.2 1.8 7.5 -5.8 C 5.8 -10.2 0.2 -11.5 -3.6 -8.8 C 0.8 -9.4 4.8 -6.6 5.4 -2.2 C 6.1 2.6 2.1 5.6 -2.6 4.0 Z"/>
+        <path d="M -2.5 3.6 L -7.6 8.7 A 1.35 1.35 0 1 1 -9.5 6.8 L -4.4 1.7 Z"/>
+        <path d="M -5.8 -6.0 L 8.8 8.6 L 7.1 10.3 L -7.5 -4.3 Z"/>
+        <path d="M -9.8 -2.8 L -4.2 -8.4 L -1.2 -5.4 L -4.6 -2.0 L -7.4 -0.4 Z"/>
+      </g>`;
+    } else if (emblem === 'eagle') {
+      emb = `<path d="M${ex},${ey - 12} l4,6 12,-3 -7,9 6,7 -11,-3 -4,8 -4,-8 -11,3 6,-7 -7,-9 12,3 z" fill="${esc(ec)}"/>`;
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">${bg}${emb}</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
+  function simpleSpecToAdvancedSpec(sp) {
+    const mk = (type, x, y, w, h, color, rot = 0) => ({ id: newFlagLayerId(), type, x, y, w, h, rot, color });
+    let bgColor = sp.c1 || '#1d4e89';
+    const layers = [];
+    if (sp.layout === 'h-tricolor') {
+      layers.push(mk('rect', 60, 40, 120, 27, sp.c2), mk('rect', 60, 67, 120, 27, sp.c3));
+    } else if (sp.layout === 'v-tricolor') {
+      layers.push(mk('rect', 60, 40, 40, 80, sp.c2), mk('rect', 100, 40, 40, 80, sp.c3));
+    } else if (sp.layout === 'h-bicolor') {
+      layers.push(mk('rect', 60, 60, 120, 40, sp.c2));
+    } else if (sp.layout === 'v-bicolor') {
+      layers.push(mk('rect', 90, 40, 60, 80, sp.c2));
+    } else if (sp.layout === 'nordic') {
+      layers.push(
+        mk('rect', 42, 40, 18, 80, sp.c3), mk('rect', 60, 40, 120, 18, sp.c3),
+        mk('rect', 42, 40, 12, 80, sp.c2), mk('rect', 60, 40, 120, 12, sp.c2)
+      );
+    } else if (sp.layout === 'cross') {
+      layers.push(
+        mk('rect', 60, 40, 18, 80, sp.c3), mk('rect', 60, 40, 120, 18, sp.c3),
+        mk('rect', 60, 40, 12, 80, sp.c2), mk('rect', 60, 40, 120, 12, sp.c2)
+      );
+    } else if (sp.layout === 'saltire') {
+      layers.push(
+        mk('stripe-diag', 60, 40, 155, 16, sp.c3, 33.7), mk('stripe-diag', 60, 40, 155, 16, sp.c3, -33.7),
+        mk('stripe-diag', 60, 40, 155, 10, sp.c2, 33.7), mk('stripe-diag', 60, 40, 155, 10, sp.c2, -33.7)
+      );
+    } else if (sp.layout === 'canton') {
+      bgColor = sp.c2;
+      for (let i = 0; i < 4; i++) layers.push(mk('rect', 60, (i * 2 + 0.5) * (80 / 7), 120, 80 / 7 + 0.4, sp.c1));
+      layers.push(mk('rect', 27, 22.9, 54, 45.8, sp.c3));
+    } else if (sp.layout === 'chevron') {
+      layers.push(mk('rect', 60, 60, 120, 40, sp.c2), mk('triangle', 19, 40, 80, 56, sp.c3, 90));
+    } else if (sp.layout === 'diagonal') {
+      layers.push(mk('stripe-diag', 60, 40, 160, 18, sp.c3, -33.7));
+    }
+    const ex = sp.pos === 'canton' ? 27 : sp.pos === 'hoist' ? 25 : 60;
+    const ey = sp.pos === 'canton' ? 22 : 40;
+    const ec = sp.ec || '#f5cf5b';
+    if (sp.emblem === 'star') layers.push(mk('star', ex, ey, 26, 26, ec));
+    else if (sp.emblem === 'circle') layers.push(mk('circle', ex, ey, 26, 26, ec));
+    else if (sp.emblem === 'ringstar') layers.push(mk('ring', ex, ey, 28, 28, ec), mk('star', ex, ey, 18, 18, ec));
+    else if (sp.emblem === 'diamond') layers.push(mk('diamond', ex, ey, 26, 30, ec));
+    else if (sp.emblem === 'shield') layers.push(mk('shield', ex, ey, 22, 26, ec));
+    else if (sp.emblem === 'crescent') layers.push(mk('crescent', ex - 1, ey, 26, 26, ec), mk('star', ex + 7, ey, 10, 10, ec));
+    else if (sp.emblem === 'hammer-sickle') layers.push(mk('hammer-sickle', ex, ey, 24, 24, ec));
+    else if (sp.emblem === 'eagle') layers.push(mk('eagle', ex, ey, 28, 24, ec));
+    return { bgColor, layers };
+  }
+
+  const FLAG_EDITOR_MODE_KEY = 'aow_flag_editor_mode';
+
   function openFlagEditor(cid, startIdeo = 'democratic') {
     const n = nation(cid);
     if (!n) return;
     let activeIdeo = IDEOLOGIES[startIdeo] ? startIdeo : (n.ideoStart || 'democratic');
+    const savedPref = (() => {
+      try { return localStorage.getItem(FLAG_EDITOR_MODE_KEY); } catch { return null; }
+    })();
+    let editorMode = (savedPref === 'simple' || savedPref === 'advanced')
+      ? savedPref
+      : (n.customSimpleSpecs?.[activeIdeo] && !n.customFlagSpecs?.[activeIdeo] ? 'simple' : 'advanced');
+
     const draftSpecs = {};
+    const draftSimple = {};
     const dirtyMask = {};
+    const modeSource = {};
     const rasterOverrides = {};
 
     for (const k of IDEO_ORDER) {
       const existingUrl = n.customFlags?.[k] || null;
       const existingSpec = n.customFlagSpecs?.[k];
+      const existingSimple = n.customSimpleSpecs?.[k];
+      draftSimple[k] = existingSimple
+        ? { ...defaultSimpleSpecForIdeology(n, k), ...existingSimple }
+        : defaultSimpleSpecForIdeology(n, k);
+
       if (existingSpec && Array.isArray(existingSpec.layers)) {
         draftSpecs[k] = JSON.parse(JSON.stringify(existingSpec));
         for (const l of draftSpecs[k].layers) if (!l.id) l.id = newFlagLayerId();
         dirtyMask[k] = true;
+        modeSource[k] = 'advanced';
+        rasterOverrides[k] = null;
+      } else if (existingSimple) {
+        draftSpecs[k] = simpleSpecToAdvancedSpec(draftSimple[k]);
+        dirtyMask[k] = true;
+        modeSource[k] = 'simple';
         rasterOverrides[k] = null;
       } else if (existingUrl && !existingUrl.startsWith('data:image/svg+xml')) {
         draftSpecs[k] = defaultSpecForIdeology(n, k);
         dirtyMask[k] = true;
+        modeSource[k] = 'raster';
         rasterOverrides[k] = existingUrl;
       } else {
         draftSpecs[k] = defaultSpecForIdeology(n, k);
         dirtyMask[k] = !!existingUrl;
-        rasterOverrides[k] = null;
+        modeSource[k] = existingUrl ? 'simple' : null;
+        rasterOverrides[k] = existingUrl && existingUrl.startsWith('data:image/svg+xml') ? null : existingUrl;
       }
     }
 
     let selectedLayerId = draftSpecs[activeIdeo].layers.at(-1)?.id || null;
 
-    const card = el('div', 'modal-inner flag-editor-modal');
+    const card = el('div', `modal-inner flag-editor-modal${editorMode === 'simple' ? ' is-simple' : ''}`);
     card.innerHTML = `
       <header class="modal-head">
         <div><p class="eyebrow">Custom Flag Builder</p><h3>${esc(n.name)} — All 4 Ideology Flags</h3></div>
-        <button class="modal-x" data-close>×</button>
+        <div class="fe-head-tools">
+          <div class="fe-mode-switch" id="feModeSwitch" role="tablist" aria-label="Flag editor mode">
+            <button type="button" class="fe-mode-btn${editorMode === 'simple' ? ' active' : ''}" data-fe-mode="simple" title="Classic layouts, 3 colors, and emblem">Simple</button>
+            <button type="button" class="fe-mode-btn${editorMode === 'advanced' ? ' active' : ''}" data-fe-mode="advanced" title="Freeform shapes, dragging, rotation, and layers">Advanced</button>
+          </div>
+          <button class="modal-x" data-close>×</button>
+        </div>
       </header>
       <div class="fe-tabs" id="feTabs">
         ${IDEO_ORDER.map((k) => `<button type="button" class="fe-tab${k === activeIdeo ? ' active' : ''}" data-fe-ideo="${k}">${IDEOLOGIES[k].label}</button>`).join('')}
       </div>
-      <div class="fe-workspace">
+      <div class="fe-simple-body" id="feSimplePane"${editorMode === 'simple' ? '' : ' hidden'}>
+        <div class="fe-preview-col">
+          <div class="fe-canvas-wrap"><img id="feSimplePreviewImg" alt="" /></div>
+          <div style="display:flex;gap:6px;">
+            <label class="btn btn-sm btn-ghost" style="cursor:pointer;flex:1 1 auto;text-align:center;">
+              Upload Image
+              <input id="feSimpleUploadInput" type="file" accept="image/*" hidden />
+            </label>
+            <button type="button" class="btn btn-sm btn-ghost" id="feSimpleResetBtn" style="flex:1 1 auto;">Reset Flag</button>
+          </div>
+        </div>
+        <div class="fe-controls">
+          <div class="fe-ctrl">
+            <label>Layout</label>
+            <select id="feLayout">${FLAG_SIMPLE_LAYOUTS.map((l) => `<option value="${l.id}">${l.label}</option>`).join('')}</select>
+          </div>
+          <div class="fe-row three">
+            <div class="fe-ctrl"><label>Color 1</label><input id="feC1" type="color" /></div>
+            <div class="fe-ctrl"><label>Color 2</label><input id="feC2" type="color" /></div>
+            <div class="fe-ctrl"><label>Color 3</label><input id="feC3" type="color" /></div>
+          </div>
+          <div class="fe-row">
+            <div class="fe-ctrl">
+              <label>Emblem</label>
+              <select id="feEmblem">${FLAG_SIMPLE_EMBLEMS.map((em) => `<option value="${em.id}">${em.label}</option>`).join('')}</select>
+            </div>
+            <div class="fe-ctrl">
+              <label>Position</label>
+              <select id="fePos">
+                <option value="center">Center</option>
+                <option value="canton">Canton (Top-Left)</option>
+                <option value="hoist">Hoist (Left)</option>
+              </select>
+            </div>
+          </div>
+          <div class="fe-ctrl"><label>Emblem Color</label><input id="feEC" type="color" /></div>
+        </div>
+      </div>
+      <div class="fe-workspace" id="feAdvancedPane"${editorMode === 'advanced' ? '' : ' hidden'}>
         <div class="fe-preview-col">
           <div class="fe-canvas-wrap" id="feCanvasWrap">
             <svg id="feSvgCanvas" viewBox="0 0 ${FLAG_W} ${FLAG_H}" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -8279,6 +8531,17 @@ create policy "Public insert community_maps" on public.community_maps for insert
       </div>`;
     openModal(card);
 
+    const simplePane = $('#feSimplePane', card);
+    const advPane = $('#feAdvancedPane', card);
+    const simplePreviewImg = $('#feSimplePreviewImg', card);
+    const layoutSel = $('#feLayout', card);
+    const c1In = $('#feC1', card);
+    const c2In = $('#feC2', card);
+    const c3In = $('#feC3', card);
+    const embSel = $('#feEmblem', card);
+    const posSel = $('#fePos', card);
+    const ecIn = $('#feEC', card);
+
     const svgEl = $('#feSvgCanvas', card);
     const rasterImg = $('#feRasterImg', card);
     const bgIn = $('#feBgColor', card);
@@ -8296,6 +8559,25 @@ create policy "Public insert community_maps" on public.community_maps for insert
         x: Math.max(-10, Math.min(FLAG_W + 10, ((clientX - r.left) / r.width) * FLAG_W)),
         y: Math.max(-10, Math.min(FLAG_H + 10, ((clientY - r.top) / r.height) * FLAG_H)),
       };
+    };
+
+    const previewUrlForIdeo = (k) => {
+      if (rasterOverrides[k]) return rasterOverrides[k];
+      if (dirtyMask[k] && modeSource[k] === 'simple') return buildSimpleFlagSvgDataUrl(draftSimple[k]);
+      if (dirtyMask[k] && modeSource[k] === 'advanced') return buildFlagLayersSvgDataUrl(draftSpecs[k]);
+      return n.customFlags?.[k] || nationFlagUrlForIdeo(n, k, 80);
+    };
+
+    const renderSimple = () => {
+      const sp = draftSimple[activeIdeo];
+      layoutSel.value = sp.layout;
+      c1In.value = sp.c1;
+      c2In.value = sp.c2;
+      c3In.value = sp.c3;
+      embSel.value = sp.emblem;
+      posSel.value = sp.pos;
+      ecIn.value = sp.ec;
+      simplePreviewImg.src = previewUrlForIdeo(activeIdeo);
     };
 
     const renderCanvas = () => {
@@ -8373,6 +8655,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
           sel[key] = Number(input.value);
           if (!def.twoDim && key === 'w') sel.h = sel.w;
           dirtyMask[activeIdeo] = true;
+          modeSource[activeIdeo] = 'advanced';
           rasterOverrides[activeIdeo] = null;
           const vEl = $(valId, inspEl);
           if (vEl) vEl.textContent = `${Math.round(sel[key])}${suffix}`;
@@ -8382,6 +8665,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       $('#feShColor', inspEl).addEventListener('input', (e) => {
         sel.color = e.target.value;
         dirtyMask[activeIdeo] = true;
+        modeSource[activeIdeo] = 'advanced';
         rasterOverrides[activeIdeo] = null;
         renderCanvas();
         renderLayers();
@@ -8398,6 +8682,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         if (idx >= 0 && idx < arr.length - 1) {
           [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
           dirtyMask[activeIdeo] = true;
+          modeSource[activeIdeo] = 'advanced';
           renderAll();
         }
       });
@@ -8407,6 +8692,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         if (idx > 0) {
           [arr[idx], arr[idx - 1]] = [arr[idx - 1], arr[idx]];
           dirtyMask[activeIdeo] = true;
+          modeSource[activeIdeo] = 'advanced';
           renderAll();
         }
       });
@@ -8420,6 +8706,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         getSpec().layers.push(copy);
         selectedLayerId = copy.id;
         dirtyMask[activeIdeo] = true;
+        modeSource[activeIdeo] = 'advanced';
         rasterOverrides[activeIdeo] = null;
         renderAll();
       });
@@ -8428,6 +8715,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         spec.layers = spec.layers.filter((l) => l.id !== sel.id);
         selectedLayerId = spec.layers.at(-1)?.id || null;
         dirtyMask[activeIdeo] = true;
+        modeSource[activeIdeo] = 'advanced';
         rasterOverrides[activeIdeo] = null;
         renderAll();
       });
@@ -8459,16 +8747,61 @@ create policy "Public insert community_maps" on public.community_maps for insert
     };
 
     const renderAll = () => {
+      card.classList.toggle('is-simple', editorMode === 'simple');
+      card.querySelectorAll('[data-fe-mode]').forEach((b) => b.classList.toggle('active', b.dataset.feMode === editorMode));
       card.querySelectorAll('[data-fe-ideo]').forEach((b) => b.classList.toggle('active', b.dataset.feIdeo === activeIdeo));
-      if (!tplSel.dataset.touched) {
-        tplSel.value = activeIdeo === 'communist' ? 'soviet' : (IDEOLOGIES[activeIdeo] ? activeIdeo : 'blank');
+      simplePane.hidden = editorMode !== 'simple';
+      advPane.hidden = editorMode !== 'advanced';
+      if (editorMode === 'simple') {
+        renderSimple();
+      } else {
+        if (!tplSel.dataset.touched) {
+          tplSel.value = activeIdeo === 'communist' ? 'soviet' : (IDEOLOGIES[activeIdeo] ? activeIdeo : 'blank');
+        }
+        renderCanvas();
+        renderInspector();
+        renderLayers();
       }
-      renderCanvas();
-      renderInspector();
-      renderLayers();
     };
 
-    // Drag shapes directly on SVG canvas
+    // Simple / Advanced mode toggle
+    card.querySelectorAll('[data-fe-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.dataset.feMode;
+        if (!nextMode || nextMode === editorMode) return;
+        if (nextMode === 'advanced' && modeSource[activeIdeo] === 'simple' && dirtyMask[activeIdeo]) {
+          draftSpecs[activeIdeo] = simpleSpecToAdvancedSpec(draftSimple[activeIdeo]);
+          selectedLayerId = draftSpecs[activeIdeo].layers.at(-1)?.id || null;
+          modeSource[activeIdeo] = 'advanced';
+        }
+        editorMode = nextMode;
+        try { localStorage.setItem(FLAG_EDITOR_MODE_KEY, editorMode); } catch {}
+        renderAll();
+      });
+    });
+
+    // Simple mode handlers
+    const applySimpleChange = () => {
+      draftSimple[activeIdeo] = {
+        layout: layoutSel.value,
+        c1: c1In.value,
+        c2: c2In.value,
+        c3: c3In.value,
+        emblem: embSel.value,
+        pos: posSel.value,
+        ec: ecIn.value,
+      };
+      dirtyMask[activeIdeo] = true;
+      modeSource[activeIdeo] = 'simple';
+      rasterOverrides[activeIdeo] = null;
+      simplePreviewImg.src = buildSimpleFlagSvgDataUrl(draftSimple[activeIdeo]);
+    };
+    for (const ctrl of [layoutSel, c1In, c2In, c3In, embSel, posSel, ecIn]) {
+      ctrl.addEventListener('input', applySimpleChange);
+      ctrl.addEventListener('change', applySimpleChange);
+    }
+
+    // Drag shapes directly on SVG canvas (Advanced mode)
     let dragState = null;
     svgEl.addEventListener('pointerdown', (e) => {
       const g = e.target.closest?.('[data-fe-layer]');
@@ -8494,6 +8827,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       sel.x = Math.max(0, Math.min(FLAG_W, dragState.startX + (pt.x - dragState.ptX)));
       sel.y = Math.max(0, Math.min(FLAG_H, dragState.startY + (pt.y - dragState.ptY)));
       dirtyMask[activeIdeo] = true;
+      modeSource[activeIdeo] = 'advanced';
       rasterOverrides[activeIdeo] = null;
       renderCanvas();
       const xSlider = $('#feShX', inspEl);
@@ -8526,6 +8860,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
     bgIn.addEventListener('input', () => {
       getSpec().bgColor = bgIn.value;
       dirtyMask[activeIdeo] = true;
+      modeSource[activeIdeo] = 'advanced';
       rasterOverrides[activeIdeo] = null;
       renderCanvas();
     });
@@ -8536,6 +8871,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       draftSpecs[activeIdeo] = next;
       selectedLayerId = next.layers.at(-1)?.id || null;
       dirtyMask[activeIdeo] = true;
+      modeSource[activeIdeo] = 'advanced';
       rasterOverrides[activeIdeo] = null;
       renderAll();
     });
@@ -8561,22 +8897,28 @@ create policy "Public insert community_maps" on public.community_maps for insert
         spec.layers.push(layer);
         selectedLayerId = layer.id;
         dirtyMask[activeIdeo] = true;
+        modeSource[activeIdeo] = 'advanced';
         rasterOverrides[activeIdeo] = null;
         renderAll();
       });
     });
 
-    $('#feResetOneBtn', card).addEventListener('click', () => {
+    const resetActiveFlag = () => {
       draftSpecs[activeIdeo] = defaultSpecForIdeology(n, activeIdeo);
+      draftSimple[activeIdeo] = defaultSimpleSpecForIdeology(n, activeIdeo);
       selectedLayerId = draftSpecs[activeIdeo].layers.at(-1)?.id || null;
       dirtyMask[activeIdeo] = false;
+      modeSource[activeIdeo] = null;
       rasterOverrides[activeIdeo] = null;
       if (n.customFlags) delete n.customFlags[activeIdeo];
       if (n.customFlagSpecs) delete n.customFlagSpecs[activeIdeo];
+      if (n.customSimpleSpecs) delete n.customSimpleSpecs[activeIdeo];
       renderAll();
-    });
+    };
+    $('#feResetOneBtn', card).addEventListener('click', resetActiveFlag);
+    $('#feSimpleResetBtn', card).addEventListener('click', resetActiveFlag);
 
-    $('#feUploadInput', card).addEventListener('change', (e) => {
+    const handleUploadFile = (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
       const reader = new FileReader();
@@ -8590,20 +8932,27 @@ create policy "Public insert community_maps" on public.community_maps for insert
           ctx.drawImage(img, 0, 0, FLAG_W, FLAG_H);
           rasterOverrides[activeIdeo] = canvas.toDataURL('image/png');
           dirtyMask[activeIdeo] = true;
+          modeSource[activeIdeo] = 'raster';
           renderAll();
         };
         img.src = String(reader.result || '');
       };
       reader.readAsDataURL(file);
-    });
+    };
+    $('#feUploadInput', card).addEventListener('change', handleUploadFile);
+    $('#feSimpleUploadInput', card).addEventListener('change', handleUploadFile);
 
     $('#feSaveAllBtn', card).addEventListener('click', () => {
       const nextFlags = {};
       const nextSpecs = {};
+      const nextSimpleSpecs = {};
       for (const k of IDEO_ORDER) {
         if (!dirtyMask[k]) continue;
-        if (rasterOverrides[k]) {
-          nextFlags[k] = rasterOverrides[k];
+        if (rasterOverrides[k] || modeSource[k] === 'raster') {
+          if (rasterOverrides[k]) nextFlags[k] = rasterOverrides[k];
+        } else if (modeSource[k] === 'simple') {
+          nextFlags[k] = buildSimpleFlagSvgDataUrl(draftSimple[k]);
+          nextSimpleSpecs[k] = { ...draftSimple[k] };
         } else {
           nextFlags[k] = buildFlagLayersSvgDataUrl(draftSpecs[k]);
           nextSpecs[k] = JSON.parse(JSON.stringify(draftSpecs[k]));
@@ -8613,6 +8962,8 @@ create policy "Public insert community_maps" on public.community_maps for insert
       else delete n.customFlags;
       if (Object.keys(nextSpecs).length) n.customFlagSpecs = nextSpecs;
       else delete n.customFlagSpecs;
+      if (Object.keys(nextSimpleSpecs).length) n.customSimpleSpecs = nextSimpleSpecs;
+      else delete n.customSimpleSpecs;
       for (const k of IDEO_ORDER) ideoCache.delete(`${n.id}:${k}`);
       S.customMapActive = true;
       closeModal();
