@@ -35,6 +35,13 @@
       <div class="stat"><span class="stat-label">Ships</span><span class="stat-value" id="sShips">—</span></div>
     </div>
     <div class="hud-actions">
+      <button id="soundBtn" class="btn btn-sound" title="Sound effects: On (click to mute)" aria-label="Toggle sound effects" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11 5 6 9H3v6h3l5 4V5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          <path class="snd-waves" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.8a9 9 0 0 1 0 12.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          <path class="snd-mute" d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" hidden/>
+        </svg>
+      </button>
       <button id="researchBtn" class="btn btn-research" disabled title="Open Research Tree" aria-label="Open Research Tree">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M9 3h6M10 3v5.4L4.7 17.6A2.2 2.2 0 0 0 6.6 21h10.8a2.2 2.2 0 0 0 1.9-3.4L14 8.4V3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
@@ -99,6 +106,7 @@
           <g id="uniLayer"></g>
           <g id="dockLayer"></g>
           <g id="airbaseLayer"></g>
+          <g id="tradeLayer"></g>
           <g id="shipLayer"></g>
           <g id="armyLayer"></g>
           <g id="planeLayer"></g>
@@ -113,7 +121,15 @@
         <button data-zoom="reset" title="Reset view">⌂</button>
       </div>
 
-      <div class="map-hint" id="mapHint">Select a country on the map or in the list</div>
+      <div class="top-left-hud">
+        <div class="world-event-pill" id="worldEventBanner" hidden>
+          <span class="we-badge" id="weBadge">World Event</span>
+          <strong class="we-title" id="weTitle">Event: None</strong>
+          <span class="we-desc" id="weDesc">Normal global conditions</span>
+          <span class="we-timer" id="weTimer"></span>
+        </div>
+        <div class="map-hint" id="mapHint">Select a country on the map or in the list</div>
+      </div>
       <div class="alerts" id="alerts" aria-live="polite"></div>
 
       <div class="legend" aria-hidden="true">
@@ -124,6 +140,7 @@
         <span><i class="sw sw-airbase"></i>Airbase</span>
         <span><i class="sw sw-army"></i>Army</span>
         <span><i class="sw sw-ship"></i>Ship</span>
+        <span><i class="sw sw-trade"></i>Trade</span>
         <span><i class="sw sw-plane"></i>Jet</span>
       </div>
       <button id="nukeBtn" class="nuke-btn" type="button" title="Launch a Nuke at an enemy territory at war" aria-label="Launch Nuke">
@@ -167,6 +184,10 @@
         <h2>Take command of a nation</h2>
         <p class="lede">Build factories to pull resources out of the ground, place cities, then raise infantry and march it across the map. Nothing waits for a turn — production, power and armies all move in real time.</p>
         <div class="goal-note">Factories make every resource you spend</div>
+        <label class="world-events-toggle setup-we-toggle">
+          <input type="checkbox" id="setupWorldEventsOpt" checked />
+          <span><strong>World Events</strong><small>Random global crises (2–5 min)</small></span>
+        </label>
       </div>
       <div class="setup-pick">
         <label class="search-wrap">
@@ -216,6 +237,13 @@
       <p class="eyebrow">Computer opponents</p>
       <h2>AI Difficulty</h2>
       <p class="lede" id="difficultyNote"></p>
+      <label class="world-events-toggle">
+        <input type="checkbox" id="worldEventsOpt" checked />
+        <span>
+          <strong>World Events</strong>
+          <small>Random 2–5 min crises (Trading Crisis, Cold Winter, Economy Crisis, Hot Summer)</small>
+        </span>
+      </label>
       <div class="menu-buttons">
         <button class="btn btn-ghost btn-wide difficulty-opt" data-difficulty="easy"><strong>Easy</strong><span>Slower rivals that raise armies late</span></button>
         <button class="btn btn-ghost btn-wide difficulty-opt" data-difficulty="medium"><strong>Medium</strong><span>Rivals build, attack and sail with a plan</span></button>
