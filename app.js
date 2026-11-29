@@ -194,6 +194,13 @@
     neighbours: new Set(),
     sharedEdges: [],
     seq: 1,
+    customMapActive: false,
+    customMapMeta: { name: 'Custom World', author: 'Player' },
+    editorBrushCid: null,
+    editorRailMode: 'search', // 'search' | 'country'
+    editorEditCid: null,
+    editorSearch: '',
+    editorPaintLock: false,
     // Host-owned combat outcomes must never be rolled back by delayed client snapshots.
     hostCombatAuthority: new Set(),
     hostDeadEntities: new Set(),
@@ -351,14 +358,55 @@
 
     // The map is static for most ticks. Only rebuild expensive SVG layers when ownership actually changes.
     let mapChanged = false;
+    if (first && Array.isArray(state.map?.nations) && state.map.nations.length) {
+      const incomingIds = new Set(state.map.nations.map((mn) => String(mn.id)));
+      const hasCustomShape = state.map.nations.some((mn) => !S.nations.has(String(mn.id)) || (mn.customFlags && Object.keys(mn.customFlags).length))
+        || [...S.nations.keys()].some((id) => !incomingIds.has(id) && S.provs.some((p) => p.cid === id));
+      for (const mn of state.map.nations) {
+        const id = String(mn.id);
+        const existing = S.nations.get(id);
+        const merged = {
+          id,
+          name: mn.name || id,
+          baseName: mn.baseName || mn.name || id,
+          cca2: mn.cca2 != null ? mn.cca2 : (existing ? existing.cca2 : ''),
+          color: mn.color || (existing ? existing.color : '#6f9f8c'),
+          baseColor: mn.baseColor || mn.color || (existing ? existing.baseColor : '#6f9f8c'),
+          ideoStart: mn.ideoStart || mn.ideo || (existing ? existing.ideoStart : 'nonaligned'),
+          ideo: mn.ideo || mn.ideoStart || (existing ? existing.ideo : 'nonaligned'),
+          capital: mn.capital != null ? mn.capital : (existing ? existing.capital : ''),
+          area: existing ? existing.area : 10,
+          baseEl: existing ? existing.baseEl : null,
+          customFlags: mn.customFlags ? { ...mn.customFlags } : (existing?.customFlags || undefined),
+        };
+        S.nations.set(id, merged);
+        if (merged.baseEl) {
+          merged.baseEl.setAttribute('fill', merged.color);
+          merged.baseEl.setAttribute('stroke', merged.color);
+        }
+      }
+      if (hasCustomShape) {
+        for (const id of [...S.nations.keys()]) if (!incomingIds.has(id)) S.nations.delete(id);
+        recomputeCountryNb();
+        S.customMapActive = true;
+        ideoCache.clear();
+        ideoPending.clear();
+        mapChanged = true;
+      }
+    }
     if (Array.isArray(state.map?.provinces)) {
       const mapProvs = new Map(state.map.provinces.map(p => [String(p.pid), p]));
       for (const p of S.provs) {
         const remote = mapProvs.get(String(p.pid));
-        if (remote && remote.owner && nation(remote.owner) &&
-            (p.owner !== remote.owner || !!p.annexed !== !!remote.annexed || (p.takenFrom || null) !== (remote.takenFrom || null))) {
-          p.owner = remote.owner; p.annexed = !!remote.annexed; p.takenFrom = remote.takenFrom || null;
-          mapChanged = true;
+        if (remote) {
+          const rCid = remote.cid != null ? remote.cid : p.cid;
+          const rOwner = remote.owner != null ? remote.owner : '';
+          if (p.cid !== rCid) { p.cid = rCid; mapChanged = true; }
+          if ((rOwner === '' || nation(rOwner)) &&
+              (p.owner !== rOwner || !!p.annexed !== !!remote.annexed || (p.takenFrom || null) !== (remote.takenFrom || null))) {
+            p.owner = rOwner; p.annexed = !!remote.annexed; p.takenFrom = remote.takenFrom || null;
+            mapChanged = true;
+          }
         }
       }
       if (state.mapRevision != null) mpMapRevision = Number(state.mapRevision);
@@ -494,9 +542,31 @@
   async function startServerGame() {
     if (!S.pick) { toast("Choose a nation first", "warn"); return; }
     try {
+      const activeIds = new Set(S.provs.map((p) => p.cid || p.owner).filter(Boolean));
       const map = {
-        nations: [...S.nations.values()].map(n => ({ id:n.id, name:n.name, cca2:n.cca2, color:n.color, ideo:n.ideo })),
-        provinces: S.provs.map(p => ({ pid:p.pid, cid:p.cid, owner:p.owner || p.cid, annexed:false, takenFrom:null, name:p.name, center:p.center }))
+        nations: [...S.nations.values()]
+          .filter((n) => activeIds.has(n.id) || n.id === S.pick)
+          .map((n) => ({
+            id: n.id,
+            name: n.name,
+            baseName: n.baseName,
+            cca2: n.cca2,
+            color: n.color,
+            baseColor: n.baseColor,
+            ideoStart: n.ideoStart,
+            ideo: n.ideo,
+            capital: n.capital,
+            ...(n.customFlags ? { customFlags: n.customFlags } : {}),
+          })),
+        provinces: S.provs.map((p) => ({
+          pid: p.pid,
+          cid: p.cid,
+          owner: p.owner != null ? p.owner : p.cid,
+          annexed: false,
+          takenFrom: null,
+          name: p.name,
+          center: p.center,
+        })),
       };
       const result = await mpRequest("start", { map, aiDifficulty: S.difficulty });
       S.player = S.pick;
@@ -829,9 +899,22 @@
     return baseUrl;
   }
 
-  /** the flag a nation flies right now — real-life flag if at real-life ideology, otherwise country-unique ideology flag */
-  const nationFlagUrl = (n, w = 80) => (!n ? '' : n.ideo && n.ideo !== n.ideoStart ? countryIdeoFlag(n, n.ideo) : flagUrl(n.cca2, w));
-  const nationFlagUrlForIdeo = (n, ideo, w = 80) => (!n ? '' : ideo === n.ideoStart ? flagUrl(n.cca2, w) : countryIdeoFlag(n, ideo));
+  const customFlagOf = (n, ideo) => (n && n.customFlags && ideo && n.customFlags[ideo]) ? n.customFlags[ideo] : '';
+
+  /** the flag a nation flies right now — custom edited flag first, otherwise real-life flag or ideology variant */
+  const nationFlagUrl = (n, w = 80) => {
+    if (!n) return '';
+    const activeIdeo = n.ideo || n.ideoStart || 'nonaligned';
+    const custom = customFlagOf(n, activeIdeo);
+    if (custom) return custom;
+    return n.ideo && n.ideo !== n.ideoStart ? countryIdeoFlag(n, n.ideo) : (n.cca2 ? flagUrl(n.cca2, w) : fallbackIdeoSvg(n, activeIdeo));
+  };
+  const nationFlagUrlForIdeo = (n, ideo, w = 80) => {
+    if (!n) return '';
+    const custom = customFlagOf(n, ideo);
+    if (custom) return custom;
+    return ideo === n.ideoStart ? (n.cca2 ? flagUrl(n.cca2, w) : fallbackIdeoSvg(n, ideo)) : countryIdeoFlag(n, ideo);
+  };
 
   /** each ideology recolours the country into its own palette, keeping a little of the original hue */
   function ideologyColor(n, ideo) {
@@ -1152,8 +1235,8 @@
         if (pt[1] > bbox[3]) bbox[3] = pt[1];
       }
       const p = {
-        pid: f.p, name: f.n, cid: f.c, country: f.y, cca2: f.f, capital: !!f.k,
-        owner: f.c, annexed: false,
+        pid: f.p, name: f.n, cid: f.c, origCid: f.c, country: f.y, origName: f.n, origCapital: !!f.k,
+        cca2: f.f, capital: !!f.k, owner: f.c, annexed: false,
         geom, rings, bbox, center: [sx / biggest.length, sy / biggest.length],
         _coast: null, edges: [],
       };
@@ -1781,12 +1864,36 @@
 
   function paintOwner(p) {
     if (!p.el) return;
-    if (p.owner !== p.cid) {
-      const n = nation(p.owner);
+    const directMode = S.phase === 'editor' || S.customMapActive;
+    const n = p.owner ? nation(p.owner) : null;
+    if (directMode) {
+      if (!n) {
+        p.el.style.fill = '#0d191b';
+        p.el.style.fillOpacity = S.phase === 'editor' ? '0.68' : '0.45';
+        p.el.classList.remove('occ');
+        return;
+      }
+      if (S.phase === 'editor') {
+        p.el.style.fill = n.color;
+        p.el.style.fillOpacity = S.editorBrushCid === n.id ? '0.92' : '0.72';
+        p.el.classList.remove('occ');
+      } else if (S.phase === 'setup') {
+        p.el.style.fill = n.color;
+        p.el.style.fillOpacity = !S.pick ? '0.52' : S.pick === n.id ? '0.88' : '0.28';
+        p.el.classList.remove('occ');
+      } else {
+        const occ = p.owner !== p.cid && !p.annexed;
+        p.el.style.fill = occ ? lighten(n.color, 0.45) : n.color;
+        p.el.style.fillOpacity = occ ? '0.92' : p.owner === S.player ? '0.82' : '0.65';
+        p.el.classList.toggle('occ', occ);
+      }
+      return;
+    }
+    if (p.owner !== p.cid || !n?.baseEl) {
       if (n) {
-        p.el.style.fill = p.annexed ? n.color : lighten(n.color, 0.45);
+        p.el.style.fill = p.annexed || p.owner === p.cid ? n.color : lighten(n.color, 0.45);
         p.el.style.fillOpacity = p.annexed ? '0.96' : '0.92';
-        p.el.classList.toggle('occ', !p.annexed);
+        p.el.classList.toggle('occ', p.owner !== p.cid && !p.annexed);
         return;
       }
     }
@@ -1941,15 +2048,19 @@
   }
 
   function paint() {
+    const directMode = S.phase === 'editor' || S.customMapActive;
+    if (baseG) baseG.style.display = directMode ? 'none' : '';
     for (const p of S.provs) paintOwner(p);
-    for (const [cid, n] of S.nations) {
-      if (n.baseEl) n.baseEl.setAttribute('fill-opacity', S.phase === 'setup' ? '0.42' : cid === S.player ? '0.8' : '0.62');
+    if (!directMode) {
+      for (const [cid, n] of S.nations) {
+        if (n.baseEl) n.baseEl.setAttribute('fill-opacity', S.phase === 'setup' ? '0.42' : cid === S.player ? '0.8' : '0.62');
+      }
+      if (S.phase === 'setup' && S.pick) {
+        for (const [cid, n] of S.nations) if (n.baseEl) n.baseEl.setAttribute('fill-opacity', cid === S.pick ? '0.85' : '0.28');
+      }
     }
     rebuildBorders();
     provSel.setAttribute('d', S.selProv ? S.selProv.d : '');
-    if (S.phase === 'setup' && S.pick) {
-      for (const [cid, n] of S.nations) if (n.baseEl) n.baseEl.setAttribute('fill-opacity', cid === S.pick ? '0.85' : '0.28');
-    }
     mapSvg.classList.toggle('build-mode', !!S.buildKind);
     document.body.classList.toggle('nuke-mode', !!S.nukeMode);
     renderAssets();
@@ -1991,13 +2102,13 @@
     const prodNote = $('#sProdNote');
     if (prodEl) {
       prodEl.textContent = `${prod}%`;
-      prodEl.classList.toggle('warn', prod < 80);
-      prodEl.classList.toggle('high', prod > 100);
+      prodEl.classList.toggle('warn', prod < 60);
+      prodEl.classList.toggle('high', prod >= 80);
     }
     if (prodNote) {
-      prodNote.textContent = prod < 60 ? 'rebel risk' : prod < 80 ? 'low' : prod > 100 ? 'boosted' : 'normal';
-      prodNote.classList.toggle('warn', prod < 80);
-      prodNote.classList.toggle('idle', prod >= 80 && prod <= 100);
+      prodNote.textContent = prod < 40 ? 'high rebel risk' : prod < 60 ? 'rebel risk' : prod < 80 ? 'normal' : 'high';
+      prodNote.classList.toggle('warn', prod < 60);
+      prodNote.classList.toggle('idle', prod >= 60);
     }
     $('#sCities').textContent = myCities().length;
     $('#sFact').textContent = myFacts().length;
@@ -2029,8 +2140,9 @@
     S.selShip = null;
     S.selPlane = null;
     provSel.setAttribute('d', p ? p.d : '');
-    if (p) openNationRail(p.owner, p);
-    else homeRail();
+    if (p && p.owner && openNationRail(p.owner, p)) {
+      // opened nation rail
+    } else homeRail();
     renderArmies();
     renderShips();
     renderPlanes();
@@ -2100,13 +2212,19 @@
 
   /* ---------------- map interaction ---------------- */
   function onMapClick(e) {
+    if (S.phase === 'editor') {
+      const ll = screenLL(e);
+      const p = landAt(ll[0], ll[1]);
+      if (p) editorPaintProvince(p);
+      return;
+    }
     if (e.target.closest('.army-mark, .ship-mark, .plane-mark, .city-mark, .factory-mark, .uni-mark, .dock-mark, .airbase-mark')) {
       if (!S.nukeMode) return;
     }
     const ll = screenLL(e);
     const p = landAt(ll[0], ll[1]);
     if (S.phase === 'setup') {
-      if (p) selectNation(p.cid);
+      if (p && p.cid && nation(p.cid)) selectNation(p.cid);
       return;
     }
     if (S.nukeMode) {
@@ -2995,6 +3113,7 @@
   }
   function canCrossProvince(cid, p) {
     if (!p) return false;
+    if (!p.owner || !nation(p.owner)) return true;
     if (!cid || p.owner === cid) return true;
     const rel = getRel(cid, p.owner);
     if (rel === 'war' || rel === 'ally') return true;
@@ -3960,11 +4079,19 @@
   function claimProvince(p, cid) {
     if (p.owner === cid) return;
     const fromId = p.owner;
-    const from = nation(fromId);
+    const from = fromId ? nation(fromId) : null;
     const to = nation(cid);
-    p.takenFrom = fromId;
-    p.owner = cid;
-    p.annexed = false;
+    if (!fromId || !from) {
+      p.cid = cid;
+      p.owner = cid;
+      p.annexed = true;
+      p.takenFrom = null;
+      syncBuildingsInProvince(p, true);
+    } else {
+      p.takenFrom = fromId;
+      p.owner = cid;
+      p.annexed = false;
+    }
     paintOwner(p);
     resolveBorderRegion(p);
     rebuildBorders();
@@ -4543,6 +4670,10 @@
   function renderRail() {
     const body = $('#railBody');
     body.textContent = '';
+    if (S.phase === 'editor') {
+      renderEditorRail(body);
+      return;
+    }
     if (S.phase !== 'play') return;
     if (S.railMode === 'army') {
       const a = S.armies.find((x) => x.id === S.selArmy);
@@ -6126,7 +6257,7 @@
       S.cities.push(city);
     }
 
-    const freeSoldiers = clamp(Math.round(8 + (80 - Math.min(80, S.productivity ?? 100)) * 0.15), 8, 20);
+    const freeSoldiers = clamp(Math.round(8 + (60 - Math.min(60, S.productivity ?? 100)) * 0.2), 8, 20);
     spawnInfantry(city.lon, city.lat, freeSoldiers, p, rebelCid);
 
     if (!S.ai.has(rebelCid)) {
@@ -6183,7 +6314,8 @@
     if (S.phase !== 'play' || !S.player) return;
     if (nowSec < (S.nextRebelCheck || 0)) return;
     const prod = S.productivity ?? 100;
-    if (prod >= 80 || ownedBy(S.player) <= 1) {
+    // 60-80% Normal, 80-100% High -> no rebellions at 60% or higher
+    if (prod >= 60 || ownedBy(S.player) <= 1) {
       S.nextRebelCheck = nowSec + 5;
       return;
     }
@@ -6198,7 +6330,7 @@
       if (n.ideo !== pIdeo) {
         weight = ideoAffinity(pIdeo, n.ideo) < 0 ? 2.0 : 1.2;
       } else {
-        weight = prod < 50 ? 0.55 : 0.15;
+        weight = prod < 40 ? 0.7 : 0.2;
       }
       candidates.push({ cid: n.id, weight });
     }
@@ -6208,9 +6340,12 @@
       return;
     }
 
-    const lowFactor = clamp((80 - prod) / 80, 0.05, 1);
     const maxW = Math.max(...candidates.map((c) => c.weight));
-    const chance = clamp((0.03 + lowFactor * 0.16) * (maxW / 1.8), 0.015, 0.28);
+    const chance = prod < 40
+      // Under 40% productivity: high chance of rebellion
+      ? clamp((0.20 + ((40 - prod) / 40) * 0.24) * clamp(maxW / 1.4, 0.75, 1.35), 0.18, 0.48)
+      // 40% to 59% productivity: rebellions can happen, but remain rare
+      : clamp((0.015 + ((60 - prod) / 20) * 0.028) * clamp(maxW / 1.6, 0.65, 1.2), 0.012, 0.055);
     if (Math.random() < chance) {
       const totalW = candidates.reduce((s, c) => s + c.weight, 0);
       let roll = Math.random() * totalW;
@@ -6220,7 +6355,7 @@
         if (roll <= 0) { picked = c.cid; break; }
       }
       if (triggerRebellion(picked)) {
-        S.nextRebelCheck = nowSec + 50;
+        S.nextRebelCheck = nowSec + (prod < 40 ? 28 : 55);
         return;
       }
     }
@@ -6251,11 +6386,16 @@
   }
 
   /* ---------------- setup ---------------- */
+  function playableNations() {
+    const withLand = new Set(S.provs.map((p) => p.cid).filter(Boolean));
+    return [...S.nations.values()].filter((n) => withLand.has(n.id));
+  }
+
   function renderCountryList(filter = '') {
     const list = $('#countryList');
     list.textContent = '';
     const f = filter.trim().toLowerCase();
-    const nations = [...S.nations.values()]
+    const nations = playableNations()
       .filter((n) => n.name.toLowerCase().includes(f))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const n of nations) {
@@ -6270,11 +6410,12 @@
   }
 
   function selectNation(cid) {
+    const n = S.nations.get(cid);
+    if (!n) return;
     const previousPick = S.pick;
     S.pick = cid;
-    const n = S.nations.get(cid);
     const provs = S.provs.filter((p) => p.cid === cid);
-    setFlag($('#ppFlag'), $('#ppFlagFallback'), n.cca2, n.name);
+    setFlag($('#ppFlag'), $('#ppFlagFallback'), n.cca2, n.name, nationFlagUrl(n, 80));
     $('#ppName').textContent = n.name;
     $('#ppSub').textContent = `${provs.length} provinces · ${n.capital || 'no capital'}`;
     $('#ppStats').innerHTML = `
@@ -6341,9 +6482,10 @@
     shipNodes.clear();
     planeNodes.clear();
 
+    const activeSet = new Set(S.provs.map((p) => p.cid).filter(Boolean));
     for (const n of S.nations.values()) {
       S.rel.set(n.id, 'neutral');
-      if (n.id !== S.player) {
+      if (n.id !== S.player && activeSet.has(n.id)) {
         S.ai.set(n.id, {
           res: CONFIG.startRes,
           pp: CONFIG.startPP,
@@ -6796,6 +6938,1082 @@
     if (payload) roomChannel.send({ type: 'broadcast', event: 'playerState', payload });
   }
 
+  /* ---------------- custom map serialization, editor & flag editor ---------------- */
+  const LOCAL_MAPS_KEY = 'aow_local_community_maps_v1';
+  const COMMUNITY_SQL_SNIPPET = `create table if not exists public.community_maps (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  author text not null default 'Player',
+  country_count integer not null default 0,
+  data jsonb not null,
+  created_at timestamptz not null default now()
+);
+alter table public.community_maps enable row level security;
+create policy "Public read community_maps" on public.community_maps for select using (true);
+create policy "Public insert community_maps" on public.community_maps for insert with check (true);`;
+
+  function colorToHex(col) {
+    if (!col) return '#6f9f8c';
+    const trimmed = String(col).trim();
+    if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+    if (/^#[0-9a-f]{3}$/i.test(trimmed)) {
+      return '#' + trimmed.slice(1).split('').map((c) => c + c).join('').toLowerCase();
+    }
+    const hsl = /^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\)$/i.exec(trimmed);
+    if (hsl) {
+      let h = (+hsl[1] % 360 + 360) % 360;
+      const s = +hsl[2] / 100;
+      const l = +hsl[3] / 100;
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = l - c / 2;
+      let r = 0, g = 0, b = 0;
+      if (h < 60) [r, g, b] = [c, x, 0];
+      else if (h < 120) [r, g, b] = [x, c, 0];
+      else if (h < 180) [r, g, b] = [0, c, x];
+      else if (h < 240) [r, g, b] = [0, x, c];
+      else if (h < 300) [r, g, b] = [x, 0, c];
+      else [r, g, b] = [c, 0, x];
+      const hex = (v) => Math.round((v + m) * 255).toString(16).padStart(2, '0');
+      return `#${hex(r)}${hex(g)}${hex(b)}`;
+    }
+    const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i.exec(trimmed);
+    if (rgb) {
+      return '#' + [rgb[1], rgb[2], rgb[3]].map((v) => clamp(+v, 0, 255).toString(16).padStart(2, '0')).join('');
+    }
+    return '#6f9f8c';
+  }
+
+  function recomputeCountryNb() {
+    const nb = new Map();
+    for (const id of S.nations.keys()) nb.set(id, new Set());
+    for (const e of S.sharedEdges) {
+      if (!e.b || !e.a) continue;
+      const a = e.a.cid, b = e.b.cid;
+      if (!a || !b || a === b) continue;
+      if (!nb.has(a)) nb.set(a, new Set());
+      if (!nb.has(b)) nb.set(b, new Set());
+      nb.get(a).add(b);
+      nb.get(b).add(a);
+    }
+    S.countryNb = nb;
+  }
+
+  function clearPickPreview() {
+    S.pick = null;
+    const fl = $('#ppFlag');
+    const fb = $('#ppFlagFallback');
+    if (fl) fl.hidden = true;
+    if (fb) { fb.hidden = false; fb.textContent = '?'; }
+    if ($('#ppName')) $('#ppName').textContent = 'No nation selected';
+    if ($('#ppSub')) $('#ppSub').textContent = 'Click the map or pick from the list';
+    if ($('#ppStats')) $('#ppStats').innerHTML = '';
+    if ($('#startGame')) $('#startGame').disabled = true;
+  }
+
+  function resetToDefaultWorld() {
+    const oldBase = new Map();
+    for (const n of S.nations.values()) if (n.baseEl) oldBase.set(n.id, n.baseEl);
+    S.nations.clear();
+    for (const n of window.NATIONS) {
+      const ideoStart = ideoOf(n.id);
+      const baseEl = oldBase.get(n.id) || baseG?.querySelector(`path[data-cid="${n.id}"]`) || null;
+      if (baseEl) {
+        baseEl.setAttribute('fill', n.color);
+        baseEl.setAttribute('stroke', n.color);
+      }
+      S.nations.set(n.id, {
+        id: n.id,
+        name: n.name,
+        baseName: n.name,
+        cca2: n.cca2 || '',
+        color: n.color,
+        baseColor: n.color,
+        ideoStart,
+        ideo: ideoStart,
+        capital: n.capital,
+        area: n.area,
+        baseEl,
+      });
+    }
+    for (const p of S.provs) {
+      p.cid = p.origCid;
+      p.owner = p.origCid;
+      p.name = p.origName || p.name;
+      p.capital = !!p.origCapital;
+      p.annexed = false;
+      p.takenFrom = null;
+    }
+    S.customMapActive = false;
+    S.customMapMeta = { name: 'Atlas of War', author: 'World' };
+    S.editorBrushCid = null;
+    S.editorEditCid = null;
+    S.editorRailMode = 'search';
+    ideoCache.clear();
+    ideoPending.clear();
+    recomputeCountryNb();
+    clearPickPreview();
+    renderCountryList('');
+    paint();
+  }
+
+  function serializeCurrentMap(nameOverride = null, authorOverride = null) {
+    const mapName = (nameOverride != null ? nameOverride : $('#edMapName')?.value || S.customMapMeta?.name || 'Custom World').trim() || 'Custom World';
+    const author = (authorOverride != null ? authorOverride : $('#edAuthorName')?.value || S.customMapMeta?.author || 'Player').trim() || 'Player';
+    const nations = [...S.nations.values()].map((n) => ({
+      id: n.id,
+      name: n.name,
+      baseName: n.baseName || n.name,
+      cca2: n.cca2 || '',
+      color: n.color,
+      baseColor: n.baseColor || n.color,
+      ideoStart: n.ideoStart || n.ideo || 'nonaligned',
+      ideo: n.ideo || n.ideoStart || 'nonaligned',
+      capital: n.capital || '',
+      area: n.area || 10,
+      ...(n.customFlags && Object.keys(n.customFlags).length ? { customFlags: { ...n.customFlags } } : {}),
+    }));
+    const provinces = S.provs.map((p) => ({
+      pid: p.pid,
+      cid: p.cid || '',
+      owner: p.cid || '',
+      name: p.name,
+      capital: !!p.capital,
+    }));
+    return {
+      version: 1,
+      name: mapName,
+      author,
+      createdAt: new Date().toISOString(),
+      nations,
+      provinces,
+    };
+  }
+
+  function applyCustomMap(raw, opts = {}) {
+    if (!raw || !Array.isArray(raw.nations) || !Array.isArray(raw.provinces)) {
+      throw new Error('Invalid map file format.');
+    }
+    const oldBase = new Map();
+    for (const [id, n] of S.nations) if (n.baseEl) oldBase.set(id, n.baseEl);
+    S.nations.clear();
+    for (const item of raw.nations) {
+      const id = String(item.id || '').trim();
+      if (!id) continue;
+      const baseEl = oldBase.get(id) || baseG?.querySelector(`path[data-cid="${id}"]`) || null;
+      const startIdeo = IDEOLOGIES[item.ideoStart || item.ideo] ? (item.ideoStart || item.ideo) : 'nonaligned';
+      const customFlags = item.customFlags && typeof item.customFlags === 'object' ? { ...item.customFlags } : undefined;
+      S.nations.set(id, {
+        id,
+        name: String(item.name || id),
+        baseName: String(item.baseName || item.name || id),
+        cca2: item.cca2 ? String(item.cca2) : '',
+        color: String(item.color || '#6f9f8c'),
+        baseColor: String(item.baseColor || item.color || '#6f9f8c'),
+        ideoStart: startIdeo,
+        ideo: startIdeo,
+        capital: item.capital ? String(item.capital) : '',
+        area: Number(item.area) || 10,
+        baseEl,
+        ...(customFlags ? { customFlags } : {}),
+      });
+    }
+    const provById = new Map(raw.provinces.map((rp) => [String(rp.pid), rp]));
+    for (const p of S.provs) {
+      const rp = provById.get(String(p.pid));
+      if (rp) {
+        const cid = rp.cid && S.nations.has(String(rp.cid)) ? String(rp.cid) : '';
+        p.cid = cid;
+        p.owner = cid;
+        if (rp.name) p.name = String(rp.name);
+        p.capital = !!rp.capital;
+      } else {
+        p.cid = '';
+        p.owner = '';
+      }
+      p.annexed = false;
+      p.takenFrom = null;
+      resolveBorderRegion(p);
+    }
+    S.customMapActive = true;
+    S.customMapMeta = {
+      name: String(raw.name || opts.name || 'Custom World'),
+      author: String(raw.author || opts.author || 'Player'),
+    };
+    if ($('#edMapName')) $('#edMapName').value = S.customMapMeta.name;
+    if ($('#edAuthorName')) $('#edAuthorName').value = S.customMapMeta.author;
+    S.editorBrushCid = null;
+    S.editorEditCid = null;
+    S.editorRailMode = 'search';
+    ideoCache.clear();
+    ideoPending.clear();
+    recomputeCountryNb();
+    clearPickPreview();
+    renderCountryList('');
+    paint();
+  }
+
+  /* ---------------- Flag Editor ---------------- */
+  const FLAG_LAYOUTS = [
+    { id: 'h-tricolor', label: 'Horizontal Tricolor' },
+    { id: 'v-tricolor', label: 'Vertical Tricolor' },
+    { id: 'h-bicolor', label: 'Horizontal Bicolor' },
+    { id: 'v-bicolor', label: 'Vertical Bicolor' },
+    { id: 'nordic', label: 'Nordic Cross' },
+    { id: 'cross', label: 'Centered Cross' },
+    { id: 'saltire', label: 'Saltire (Diagonal X)' },
+    { id: 'canton', label: 'Canton & Stripes' },
+    { id: 'chevron', label: 'Hoist Triangle' },
+    { id: 'diagonal', label: 'Diagonal Sash' },
+    { id: 'solid', label: 'Solid Field' },
+  ];
+  const FLAG_EMBLEMS = [
+    { id: 'none', label: 'None' },
+    { id: 'star', label: '5-Point Star' },
+    { id: 'circle', label: 'Sun / Disc' },
+    { id: 'ringstar', label: 'Ring & Star' },
+    { id: 'diamond', label: 'Diamond Crest' },
+    { id: 'shield', label: 'State Shield' },
+    { id: 'crescent', label: 'Crescent & Star' },
+    { id: 'eagle', label: 'Winged Emblem' },
+  ];
+  const IDEO_FLAG_PRESETS = {
+    democratic: { layout: 'h-tricolor', c1: '#1d4e89', c2: '#f4f7fb', c3: '#2a6f97', emblem: 'ringstar', ec: '#f4f7fb', pos: 'center' },
+    communist: { layout: 'solid', c1: '#9f1d18', c2: '#d8a648', c3: '#74110e', emblem: 'star', ec: '#f5cf5b', pos: 'canton' },
+    nationalist: { layout: 'cross', c1: '#1a1d22', c2: '#d8a648', c3: '#7c2019', emblem: 'diamond', ec: '#f4e4b8', pos: 'center' },
+    nonaligned: { layout: 'v-bicolor', c1: '#235946', c2: '#ece5d5', c3: '#d8a648', emblem: 'circle', ec: '#d8a648', pos: 'center' },
+  };
+
+  function buildFlagSvgDataUrl(spec) {
+    const W = 120, H = 80;
+    const { layout, c1, c2, c3, emblem, ec, pos } = spec;
+    let bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>`;
+    if (layout === 'h-tricolor') {
+      bg = `<rect width="${W}" height="${(H / 3).toFixed(1)}" y="0" fill="${esc(c1)}"/>
+        <rect width="${W}" height="${(H / 3).toFixed(1)}" y="${(H / 3).toFixed(1)}" fill="${esc(c2)}"/>
+        <rect width="${W}" height="${(H / 3 + 0.5).toFixed(1)}" y="${((H * 2) / 3).toFixed(1)}" fill="${esc(c3)}"/>`;
+    } else if (layout === 'v-tricolor') {
+      bg = `<rect width="${(W / 3).toFixed(1)}" height="${H}" x="0" fill="${esc(c1)}"/>
+        <rect width="${(W / 3).toFixed(1)}" height="${H}" x="${(W / 3).toFixed(1)}" fill="${esc(c2)}"/>
+        <rect width="${(W / 3 + 0.5).toFixed(1)}" height="${H}" x="${((W * 2) / 3).toFixed(1)}" fill="${esc(c3)}"/>`;
+    } else if (layout === 'h-bicolor') {
+      bg = `<rect width="${W}" height="40" y="0" fill="${esc(c1)}"/><rect width="${W}" height="40" y="40" fill="${esc(c2)}"/>`;
+    } else if (layout === 'v-bicolor') {
+      bg = `<rect width="60" height="${H}" x="0" fill="${esc(c1)}"/><rect width="60" height="${H}" x="60" fill="${esc(c2)}"/>`;
+    } else if (layout === 'nordic') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <rect x="33" y="0" width="18" height="${H}" fill="${esc(c3)}"/><rect x="0" y="31" width="${W}" height="18" fill="${esc(c3)}"/>
+        <rect x="36" y="0" width="12" height="${H}" fill="${esc(c2)}"/><rect x="0" y="34" width="${W}" height="12" fill="${esc(c2)}"/>`;
+    } else if (layout === 'cross') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <rect x="51" y="0" width="18" height="${H}" fill="${esc(c3)}"/><rect x="0" y="31" width="${W}" height="18" fill="${esc(c3)}"/>
+        <rect x="54" y="0" width="12" height="${H}" fill="${esc(c2)}"/><rect x="0" y="34" width="${W}" height="12" fill="${esc(c2)}"/>`;
+    } else if (layout === 'saltire') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <line x1="0" y1="0" x2="${W}" y2="${H}" stroke="${esc(c3)}" stroke-width="18"/>
+        <line x1="${W}" y1="0" x2="0" y2="${H}" stroke="${esc(c3)}" stroke-width="18"/>
+        <line x1="0" y1="0" x2="${W}" y2="${H}" stroke="${esc(c2)}" stroke-width="11"/>
+        <line x1="${W}" y1="0" x2="0" y2="${H}" stroke="${esc(c2)}" stroke-width="11"/>`;
+    } else if (layout === 'canton') {
+      let stripes = '';
+      for (let i = 0; i < 7; i++) {
+        stripes += `<rect x="0" y="${(i * (H / 7)).toFixed(2)}" width="${W}" height="${(H / 7 + 0.4).toFixed(2)}" fill="${i % 2 === 0 ? esc(c1) : esc(c2)}"/>`;
+      }
+      bg = `${stripes}<rect x="0" y="0" width="54" height="45.8" fill="${esc(c3)}"/>`;
+    } else if (layout === 'chevron') {
+      bg = `<rect width="${W}" height="40" y="0" fill="${esc(c1)}"/><rect width="${W}" height="40" y="40" fill="${esc(c2)}"/>
+        <polygon points="0,0 56,40 0,80" fill="${esc(c3)}"/>`;
+    } else if (layout === 'diagonal') {
+      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
+        <polygon points="0,80 120,0 120,80" fill="${esc(c2)}"/>
+        <line x1="0" y1="${H}" x2="${W}" y2="0" stroke="${esc(c3)}" stroke-width="18"/>`;
+    }
+
+    const ex = pos === 'canton' ? 27 : pos === 'hoist' ? 25 : 60;
+    const ey = pos === 'canton' ? 22 : 40;
+    const starPts = (cx, cy, ro, ri) => {
+      const pts = [];
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const r = i % 2 === 0 ? ro : ri;
+        pts.push(`${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`);
+      }
+      return pts.join(' ');
+    };
+    let emb = '';
+    if (emblem === 'star') {
+      emb = `<polygon points="${starPts(ex, ey, 14, 5.8)}" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'circle') {
+      emb = `<circle cx="${ex}" cy="${ey}" r="14" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'ringstar') {
+      emb = `<circle cx="${ex}" cy="${ey}" r="14.5" fill="none" stroke="${esc(ec)}" stroke-width="2.8"/>
+        <polygon points="${starPts(ex, ey, 9.5, 4)}" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'diamond') {
+      emb = `<polygon points="${ex},${ey - 15} ${ex + 13},${ey} ${ex},${ey + 15} ${ex - 13},${ey}" fill="${esc(ec)}"/>
+        <circle cx="${ex}" cy="${ey}" r="4.5" fill="${esc(c1)}"/>`;
+    } else if (emblem === 'shield') {
+      emb = `<path d="M${ex - 11},${ey - 12} h22 v11 c0,8 -11,13 -11,13 s-11,-5 -11,-13 z" fill="${esc(ec)}" stroke="${esc(c1)}" stroke-width="1.5"/>`;
+    } else if (emblem === 'crescent') {
+      emb = `<circle cx="${ex - 2}" cy="${ey}" r="13" fill="${esc(ec)}"/>
+        <circle cx="${ex + 2.8}" cy="${ey}" r="10.2" fill="${esc(c1)}"/>
+        <polygon points="${starPts(ex + 7.5, ey, 5.2, 2.1)}" fill="${esc(ec)}"/>`;
+    } else if (emblem === 'eagle') {
+      emb = `<path d="M${ex},${ey - 12} l4,6 12,-3 -7,9 6,7 -11,-3 -4,8 -4,-8 -11,3 6,-7 -7,-9 12,3 z" fill="${esc(ec)}"/>`;
+    }
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">${bg}${emb}</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
+  function openFlagEditor(cid, startIdeo = 'democratic') {
+    const n = nation(cid);
+    if (!n) return;
+    let activeIdeo = IDEOLOGIES[startIdeo] ? startIdeo : (n.ideoStart || 'democratic');
+    const draftSpec = {};
+    const uploadedUrl = {};
+    for (const k of IDEO_ORDER) {
+      const def = IDEO_FLAG_PRESETS[k] || IDEO_FLAG_PRESETS.nonaligned;
+      draftSpec[k] = {
+        ...def,
+        c1: k === n.ideoStart ? colorToHex(n.color) : def.c1,
+      };
+      uploadedUrl[k] = n.customFlags && n.customFlags[k] ? n.customFlags[k] : null;
+    }
+
+    const card = el('div', 'modal-inner flag-editor-modal');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Flag Editor</p><h3>${esc(n.name)} — All 4 Ideology Flags</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <div class="fe-tabs" id="feTabs">
+        ${IDEO_ORDER.map((k) => `<button type="button" class="fe-tab${k === activeIdeo ? ' active' : ''}" data-fe-ideo="${k}">${IDEOLOGIES[k].label}</button>`).join('')}
+      </div>
+      <div class="fe-body">
+        <div class="fe-preview-col">
+          <div class="fe-canvas-wrap"><img id="fePreviewImg" alt="" /></div>
+          <label class="btn btn-sm btn-ghost" style="cursor:pointer;">
+            Upload Image
+            <input id="feUploadInput" type="file" accept="image/*" hidden />
+          </label>
+          <button type="button" class="btn btn-sm btn-ghost" id="feResetOneBtn">Reset This Flag</button>
+        </div>
+        <div class="fe-controls">
+          <div class="fe-ctrl">
+            <label>Layout</label>
+            <select id="feLayout">${FLAG_LAYOUTS.map((l) => `<option value="${l.id}">${l.label}</option>`).join('')}</select>
+          </div>
+          <div class="fe-row three">
+            <div class="fe-ctrl"><label>Color 1</label><input id="feC1" type="color" /></div>
+            <div class="fe-ctrl"><label>Color 2</label><input id="feC2" type="color" /></div>
+            <div class="fe-ctrl"><label>Color 3</label><input id="feC3" type="color" /></div>
+          </div>
+          <div class="fe-row">
+            <div class="fe-ctrl">
+              <label>Emblem</label>
+              <select id="feEmblem">${FLAG_EMBLEMS.map((em) => `<option value="${em.id}">${em.label}</option>`).join('')}</select>
+            </div>
+            <div class="fe-ctrl">
+              <label>Position</label>
+              <select id="fePos">
+                <option value="center">Center</option>
+                <option value="canton">Canton (Top-Left)</option>
+                <option value="hoist">Hoist (Left)</option>
+              </select>
+            </div>
+          </div>
+          <div class="fe-ctrl"><label>Emblem Color</label><input id="feEC" type="color" /></div>
+        </div>
+      </div>
+      <div class="fe-actions">
+        <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+        <div class="fe-actions-right">
+          <button type="button" class="btn btn-primary" id="feSaveAllBtn">Save All 4 Flags</button>
+        </div>
+      </div>`;
+    openModal(card);
+
+    const previewImg = $('#fePreviewImg', card);
+    const layoutSel = $('#feLayout', card);
+    const c1In = $('#feC1', card);
+    const c2In = $('#feC2', card);
+    const c3In = $('#feC3', card);
+    const embSel = $('#feEmblem', card);
+    const posSel = $('#fePos', card);
+    const ecIn = $('#feEC', card);
+
+    const syncControlsFromActive = () => {
+      const sp = draftSpec[activeIdeo];
+      layoutSel.value = sp.layout;
+      c1In.value = sp.c1;
+      c2In.value = sp.c2;
+      c3In.value = sp.c3;
+      embSel.value = sp.emblem;
+      posSel.value = sp.pos;
+      ecIn.value = sp.ec;
+      previewImg.src = uploadedUrl[activeIdeo] || nationFlagUrlForIdeo(n, activeIdeo, 80);
+      card.querySelectorAll('[data-fe-ideo]').forEach((b) => b.classList.toggle('active', b.dataset.feIdeo === activeIdeo));
+    };
+
+    const applyDesignerChange = () => {
+      draftSpec[activeIdeo] = {
+        layout: layoutSel.value,
+        c1: c1In.value,
+        c2: c2In.value,
+        c3: c3In.value,
+        emblem: embSel.value,
+        pos: posSel.value,
+        ec: ecIn.value,
+      };
+      const url = buildFlagSvgDataUrl(draftSpec[activeIdeo]);
+      uploadedUrl[activeIdeo] = url;
+      previewImg.src = url;
+    };
+
+    card.querySelectorAll('[data-fe-ideo]').forEach((b) => {
+      b.addEventListener('click', () => {
+        activeIdeo = b.dataset.feIdeo;
+        syncControlsFromActive();
+      });
+    });
+    for (const ctrl of [layoutSel, c1In, c2In, c3In, embSel, posSel, ecIn]) {
+      ctrl.addEventListener('input', applyDesignerChange);
+      ctrl.addEventListener('change', applyDesignerChange);
+    }
+    $('#feResetOneBtn', card).addEventListener('click', () => {
+      uploadedUrl[activeIdeo] = null;
+      if (n.customFlags) delete n.customFlags[activeIdeo];
+      previewImg.src = nationFlagUrlForIdeo(n, activeIdeo, 80);
+    });
+    $('#feUploadInput', card).addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 120;
+          canvas.height = 80;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, 120, 80);
+          uploadedUrl[activeIdeo] = canvas.toDataURL('image/png');
+          previewImg.src = uploadedUrl[activeIdeo];
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+    $('#feSaveAllBtn', card).addEventListener('click', () => {
+      const next = {};
+      for (const k of IDEO_ORDER) {
+        if (uploadedUrl[k]) next[k] = uploadedUrl[k];
+      }
+      if (Object.keys(next).length) n.customFlags = next;
+      else delete n.customFlags;
+      for (const k of IDEO_ORDER) ideoCache.delete(`${n.id}:${k}`);
+      S.customMapActive = true;
+      closeModal();
+      toast(`Flags saved for ${n.name}`, 'ok');
+      if (S.phase === 'editor') renderRail();
+    });
+
+    syncControlsFromActive();
+  }
+
+  /* ---------------- Map Editor ---------------- */
+  function setEditorPaintLock(on) {
+    S.editorPaintLock = !!on;
+    document.body.classList.toggle('paint-lock', S.editorPaintLock);
+    const btn = $('#edPaintLockBtn');
+    if (btn) {
+      btn.textContent = S.editorPaintLock ? 'Drag Paint: On' : 'Drag Paint: Off';
+      btn.classList.toggle('paint-lock-on', S.editorPaintLock);
+    }
+    if (S.zoom) {
+      S.zoom.filter((event) => {
+        if (S.phase === 'editor' && S.editorPaintLock && event.type === 'mousedown' && event.button === 0) return false;
+        if (S.phase === 'editor' && S.editorPaintLock && event.type === 'touchstart') return false;
+        return !event.ctrlKey && !event.button;
+      });
+    }
+  }
+
+  function openMapEditor(preserveCurrent = false) {
+    if (!preserveCurrent) {
+      // keep existing custom map if editing one, otherwise stay ready on current nations
+      S.customMapActive = true;
+    }
+    S.phase = 'editor';
+    S.player = null;
+    S.pick = null;
+    S.selProv = null;
+    S.selArmy = null;
+    S.selShip = null;
+    S.selPlane = null;
+    S.editorRailMode = 'search';
+    if (!S.editorBrushCid && S.nations.size) {
+      const firstN = S.nations.values().next().value;
+      if (firstN) S.editorBrushCid = firstN.id;
+    }
+    $('#mainMenu').hidden = true;
+    $('#multiMenu').hidden = true;
+    $('#difficultyMenu').hidden = true;
+    $('#communityMenu').hidden = true;
+    $('#setup').hidden = true;
+    document.body.classList.remove('menu-open', 'setup-open');
+    document.body.classList.add('editor-open');
+    if ($('#edMapName')) $('#edMapName').value = S.customMapMeta?.name || 'Custom World';
+    if ($('#edAuthorName')) $('#edAuthorName').value = S.customMapMeta?.author || 'Player';
+    setEditorPaintLock(false);
+    $('#flagFallback').hidden = false;
+    $('#flagFallback').textContent = 'ME';
+    $('#flagImg').hidden = true;
+    $('#nationLine').textContent = 'Map Editor · Paint & customize world';
+    paint();
+    renderRail();
+    setHint('Click a country rectangle to paint territories, or click its flag to edit country & 4 ideology flags', true);
+  }
+
+  function exitMapEditor() {
+    setEditorPaintLock(false);
+    S.phase = 'setup';
+    document.body.classList.remove('editor-open');
+    document.body.classList.add('menu-open');
+    $('#mainMenu').hidden = false;
+    setHint('', false);
+  }
+
+  function editorPaintProvince(p) {
+    if (!p || S.phase !== 'editor') return;
+    if (S.editorBrushCid === '__unclaim__') {
+      p.cid = '';
+      p.owner = '';
+      p.annexed = false;
+      p.takenFrom = null;
+      S.customMapActive = true;
+      paintOwner(p);
+      resolveBorderRegion(p);
+      rebuildBorders();
+      if (S.editorRailMode === 'search') {
+        const badge = $(`.ed-country-rect .ed-rect-count`);
+        if (badge) renderRail();
+      }
+      return;
+    }
+    const targetCid = S.editorBrushCid;
+    if (!targetCid || !S.nations.has(targetCid)) {
+      toast('Select a country rectangle on the right to paint territories', 'warn');
+      return;
+    }
+    if (p.cid === targetCid && p.owner === targetCid) return;
+    p.cid = targetCid;
+    p.owner = targetCid;
+    p.annexed = false;
+    p.takenFrom = null;
+    S.customMapActive = true;
+    paintOwner(p);
+    resolveBorderRegion(p);
+    rebuildBorders();
+    recomputeCountryNb();
+    renderRail();
+  }
+
+  function editorAddCountry() {
+    let idx = S.nations.size + 1;
+    let id = `c_${idx}`;
+    while (S.nations.has(id)) { idx++; id = `c_${idx}`; }
+    const palette = ['#d8a648', '#4f9d92', '#c85b4d', '#5c83c4', '#a774c9', '#77ab59', '#d97b38', '#4ab5b5'];
+    const color = palette[idx % palette.length];
+    const name = `New Nation ${idx}`;
+    const n = {
+      id,
+      name,
+      baseName: name,
+      cca2: '',
+      color,
+      baseColor: color,
+      ideoStart: 'democratic',
+      ideo: 'democratic',
+      capital: `${name} City`,
+      area: 10,
+      customFlags: {
+        democratic: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.democratic, c1: color }),
+        communist: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.communist }),
+        nationalist: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.nationalist, c2: color }),
+        nonaligned: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.nonaligned, c1: color }),
+      },
+    };
+    S.nations.set(id, n);
+    S.customMapActive = true;
+    S.editorBrushCid = id;
+    S.editorEditCid = id;
+    S.editorRailMode = 'country';
+    paint();
+    renderRail();
+    toast(`${name} created`, 'ok');
+  }
+
+  function editorDeleteCountry(cid) {
+    const n = nation(cid);
+    if (!n) return;
+    const name = n.name;
+    S.nations.delete(cid);
+    for (const p of S.provs) {
+      if (p.cid === cid || p.owner === cid) {
+        p.cid = '';
+        p.owner = '';
+        p.annexed = false;
+        p.takenFrom = null;
+        resolveBorderRegion(p);
+      }
+    }
+    if (S.editorBrushCid === cid) S.editorBrushCid = null;
+    if (S.editorEditCid === cid) S.editorEditCid = null;
+    S.editorRailMode = 'search';
+    S.customMapActive = true;
+    recomputeCountryNb();
+    paint();
+    renderRail();
+    toast(`Deleted ${name}`, 'warn');
+  }
+
+  function renderEditorRail(body) {
+    const counts = new Map();
+    for (const p of S.provs) {
+      if (p.cid) counts.set(p.cid, (counts.get(p.cid) || 0) + 1);
+    }
+
+    if (S.editorRailMode === 'country' && S.editorEditCid && nation(S.editorEditCid)) {
+      const n = nation(S.editorEditCid);
+      const wrap = el('section', 'rail-block ed-country-menu');
+      const hexColor = colorToHex(n.color);
+      wrap.innerHTML = `
+        <div class="ed-panel-head">
+          <p class="eyebrow">Country Menu</p>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-mini btn-primary" id="edUseAsBrush">Paint Brush</button>
+            <button type="button" class="btn btn-mini btn-ghost" id="edBackSearch">← Search</button>
+          </div>
+        </div>
+        <div class="ed-form">
+          <div class="ed-field">
+            <label>Country Name</label>
+            <input id="edEditName" type="text" maxlength="44" value="${esc(n.name)}" />
+          </div>
+          <div class="ed-field">
+            <label>Capital</label>
+            <input id="edEditCap" type="text" maxlength="44" value="${esc(n.capital || '')}" placeholder="Capital name…" />
+          </div>
+          <div class="ed-field">
+            <label>Map Color</label>
+            <div class="ed-color-row">
+              <input id="edEditColor" type="color" value="${hexColor}" />
+              <input id="edEditColorHex" type="text" value="${hexColor}" maxlength="16" />
+            </div>
+          </div>
+          <div class="ed-field">
+            <label>Starting Ideology</label>
+            <select id="edEditIdeo">
+              ${IDEO_ORDER.map((k) => `<option value="${k}"${n.ideoStart === k ? ' selected' : ''}>${IDEOLOGIES[k].label}</option>`).join('')}
+            </select>
+          </div>
+          <div class="ed-field">
+            <label>All 4 Ideology Flags (Click to open Flag Editor)</label>
+            <div class="ed-flags-grid" id="edIdeoFlagsGrid">
+              ${IDEO_ORDER.map((k) => `
+                <button type="button" class="ed-ideo-flag-card" data-open-fe="${k}">
+                  <div class="ed-ideo-flag-preview"><img src="${nationFlagUrlForIdeo(n, k, 80)}" alt="" /></div>
+                  <span><b>${IDEOLOGIES[k].label}</b><span>Edit</span></span>
+                </button>`).join('')}
+            </div>
+          </div>
+          <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="font-size:11px;color:var(--muted);">Territories: ${counts.get(n.id) || 0}</span>
+            <button type="button" class="btn btn-sm btn-danger" id="edDeleteCountry">Delete Country</button>
+          </div>
+        </div>`;
+      body.appendChild(wrap);
+
+      $('#edBackSearch', wrap).addEventListener('click', () => {
+        S.editorRailMode = 'search';
+        renderRail();
+      });
+      $('#edUseAsBrush', wrap).addEventListener('click', () => {
+        S.editorBrushCid = n.id;
+        S.editorRailMode = 'search';
+        paint();
+        renderRail();
+        toast(`Brush set to ${n.name}`, 'ok');
+      });
+      $('#edEditName', wrap).addEventListener('input', (e) => {
+        n.name = e.target.value || 'Unnamed Nation';
+        n.baseName = n.name;
+        S.customMapActive = true;
+      });
+      $('#edEditCap', wrap).addEventListener('input', (e) => {
+        n.capital = e.target.value;
+        S.customMapActive = true;
+      });
+      const applyCol = (val) => {
+        n.color = val;
+        n.baseColor = val;
+        S.customMapActive = true;
+        paint();
+      };
+      $('#edEditColor', wrap).addEventListener('input', (e) => {
+        $('#edEditColorHex', wrap).value = e.target.value;
+        applyCol(e.target.value);
+      });
+      $('#edEditColorHex', wrap).addEventListener('change', (e) => {
+        const hex = colorToHex(e.target.value);
+        e.target.value = hex;
+        $('#edEditColor', wrap).value = hex;
+        applyCol(hex);
+      });
+      $('#edEditIdeo', wrap).addEventListener('change', (e) => {
+        n.ideoStart = e.target.value;
+        n.ideo = e.target.value;
+        S.customMapActive = true;
+      });
+      wrap.querySelectorAll('[data-open-fe]').forEach((btn) => {
+        btn.addEventListener('click', () => openFlagEditor(n.id, btn.dataset.openFe));
+      });
+      $('#edDeleteCountry', wrap).addEventListener('click', () => editorDeleteCountry(n.id));
+      return;
+    }
+
+    // Mode: Country Search
+    const headBlock = el('section', 'rail-block');
+    const brushN = S.editorBrushCid && S.editorBrushCid !== '__unclaim__' ? nation(S.editorBrushCid) : null;
+    const brushLabel = S.editorBrushCid === '__unclaim__'
+      ? 'Unclaim / Erase Territory'
+      : brushN ? `Brush: ${brushN.name}` : 'No brush selected';
+    const brushDot = S.editorBrushCid === '__unclaim__' ? '#1b2c2e' : (brushN ? brushN.color : 'transparent');
+
+    headBlock.innerHTML = `
+      <div class="ed-panel-head">
+        <p class="eyebrow">Country Search</p>
+        <button type="button" class="btn btn-mini btn-primary" id="edAddCountryBtn">+ Add Country</button>
+      </div>
+      <div class="ed-search-controls">
+        <label class="search-wrap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <input id="edCountrySearch" type="text" placeholder="Search countries…" value="${esc(S.editorSearch || '')}" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="ed-brush-bar${S.editorBrushCid ? ' active' : ''}">
+          <div class="ed-brush-info">
+            <span class="ed-color-dot" style="background:${brushDot}"></span>
+            <span>${esc(brushLabel)}</span>
+          </div>
+          <button type="button" class="btn btn-mini ${S.editorBrushCid === '__unclaim__' ? 'btn-danger' : 'btn-ghost'}" id="edUnclaimBrush">Erase</button>
+        </div>
+      </div>
+      <p class="rail-note" style="margin-bottom:8px;">Click a country rectangle to paint with its color. Click its flag to open its Country & Flag Editor menu.</p>
+      <div class="ed-rect-list" id="edRectList"></div>`;
+    body.appendChild(headBlock);
+
+    const listEl = $('#edRectList', headBlock);
+    const fillList = (q) => {
+      listEl.textContent = '';
+      const f = (q || '').trim().toLowerCase();
+      const sorted = [...S.nations.values()]
+        .filter((n) => n.name.toLowerCase().includes(f) || (n.capital || '').toLowerCase().includes(f))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const n of sorted) {
+        const rect = el('div', `ed-country-rect${S.editorBrushCid === n.id ? ' active' : ''}`);
+        const flagBtn = el('button', 'ed-flag-btn');
+        flagBtn.type = 'button';
+        flagBtn.title = `Open ${n.name} menu & edit flags`;
+        const img = el('img');
+        const fb = el('span', null, (n.cca2 || n.name || '??').slice(0, 2).toUpperCase());
+        setFlag(img, fb, n.cca2, n.name, nationFlagUrl(n, 40));
+        flagBtn.append(img, fb);
+        flagBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          S.editorEditCid = n.id;
+          S.editorRailMode = 'country';
+          renderRail();
+        });
+
+        const meta = el('div', 'ed-rect-meta');
+        const ideoLbl = (IDEOLOGIES[n.ideoStart || n.ideo] || IDEOLOGIES.nonaligned).label;
+        meta.innerHTML = `
+          <div class="ed-rect-name">
+            <span class="ed-color-dot" style="background:${esc(n.color)}"></span>
+            <strong>${esc(n.name)}</strong>
+          </div>
+          <div class="ed-rect-sub">${ideoLbl}${n.capital ? ` · ${esc(n.capital)}` : ''}</div>`;
+
+        const cnt = el('span', 'ed-rect-count', `${counts.get(n.id) || 0}`);
+        rect.append(flagBtn, meta, cnt);
+        rect.addEventListener('click', () => {
+          S.editorBrushCid = n.id;
+          paint();
+          renderRail();
+        });
+        listEl.appendChild(rect);
+      }
+      if (!sorted.length) listEl.appendChild(el('p', 'empty', 'No countries match that search.'));
+    };
+
+    fillList(S.editorSearch);
+    const searchInput = $('#edCountrySearch', headBlock);
+    searchInput.addEventListener('input', (e) => {
+      S.editorSearch = e.target.value;
+      fillList(S.editorSearch);
+    });
+    $('#edAddCountryBtn', headBlock).addEventListener('click', editorAddCountry);
+    $('#edUnclaimBrush', headBlock).addEventListener('click', () => {
+      S.editorBrushCid = S.editorBrushCid === '__unclaim__' ? null : '__unclaim__';
+      paint();
+      renderRail();
+    });
+  }
+
+  /* ---------------- Community Maps (Supabase + Local Cache + File Save/Load) ---------------- */
+  function loadLocalCommunityMaps() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOCAL_MAPS_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveLocalCommunityMap(record) {
+    const existing = loadLocalCommunityMaps().filter((m) => m.id !== record.id);
+    existing.unshift(record);
+    localStorage.setItem(LOCAL_MAPS_KEY, JSON.stringify(existing.slice(0, 25)));
+  }
+
+  let communityMapsCache = [];
+  let communityNeedsSql = false;
+
+  async function fetchCommunityMaps() {
+    const remote = [];
+    communityNeedsSql = false;
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('community_maps')
+          .select('id, name, author, country_count, data, created_at')
+          .order('created_at', { ascending: false })
+          .limit(50);
+        if (error) {
+          if (error.code === 'PGRST205' || error.code === '42501' || /community_maps/i.test(error.message || '')) {
+            communityNeedsSql = true;
+          } else {
+            toast(error.message, 'warn');
+          }
+        } else if (Array.isArray(data)) {
+          for (const row of data) {
+            remote.push({
+              id: String(row.id),
+              name: row.name || row.data?.name || 'Untitled Map',
+              author: row.author || row.data?.author || 'Player',
+              countryCount: row.country_count || row.data?.nations?.length || 0,
+              createdAt: row.created_at || '',
+              source: 'Supabase',
+              data: row.data,
+            });
+          }
+        }
+      } catch (e) {
+        console.warn('Community maps fetch:', e.message);
+      }
+    }
+    const local = loadLocalCommunityMaps().map((r) => ({ ...r, source: 'Local' }));
+    const seenIds = new Set(remote.map((m) => m.id));
+    communityMapsCache = [...remote, ...local.filter((m) => !seenIds.has(m.id))];
+    renderCommunityList();
+  }
+
+  function showSupabaseTableSetupModal() {
+    const card = el('div', 'modal-inner');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Supabase Community Storage</p><h3>Create the community_maps table</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <p style="font-size:12.5px;color:var(--paper-dim);margin-bottom:10px;">Your map was saved locally for testing. To share maps with everyone on Supabase, run this SQL once in your Supabase SQL Editor:</p>
+      <pre style="padding:10px;border:1px solid var(--line-strong);border-radius:3px;background:#040a0b;color:#9ecbb8;font-size:11px;overflow-x:auto;white-space:pre-wrap;">${esc(COMMUNITY_SQL_SNIPPET)}</pre>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button type="button" class="btn btn-primary" id="copySqlBtn">Copy SQL</button>
+        <button type="button" class="btn btn-ghost" data-close>Close</button>
+      </div>`;
+    openModal(card);
+    $('#copySqlBtn', card).addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(COMMUNITY_SQL_SNIPPET);
+        toast('SQL copied to clipboard', 'ok');
+      } catch {
+        toast('Select and copy the SQL snippet above', 'warn');
+      }
+    });
+  }
+
+  async function publishEditorMap() {
+    const payload = serializeCurrentMap();
+    const countryCount = payload.nations.filter((n) => payload.provinces.some((p) => p.cid === n.id)).length;
+    const localRecord = {
+      id: `local_${Date.now()}`,
+      name: payload.name,
+      author: payload.author,
+      countryCount,
+      createdAt: payload.createdAt,
+      data: payload,
+    };
+    if (!supabase) {
+      saveLocalCommunityMap(localRecord);
+      toast(`"${payload.name}" saved to Community (local)`, 'ok');
+      return;
+    }
+    const btn = $('#edPublishBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const { error } = await supabase.from('community_maps').insert({
+        name: payload.name,
+        author: payload.author,
+        country_count: countryCount,
+        data: payload,
+      });
+      if (error) {
+        saveLocalCommunityMap(localRecord);
+        if (error.code === 'PGRST205' || error.code === '42501' || /community_maps/i.test(error.message || '')) {
+          showSupabaseTableSetupModal();
+        } else {
+          toast(`Supabase upload failed (${error.message}); saved locally`, 'warn');
+        }
+        return;
+      }
+      toast(`Published "${payload.name}" to Supabase Community!`, 'ok');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function exportEditorMapFile() {
+    const payload = serializeCurrentMap();
+    const slug = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-map';
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `atlas-of-war-${slug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Saved ${a.download}`, 'ok');
+  }
+
+  function launchCustomMapSingleplayer(mapData) {
+    applyCustomMap(mapData);
+    S.multiplayer = false;
+    $('#communityMenu').hidden = true;
+    $('#mainMenu').hidden = true;
+    document.body.classList.remove('editor-open');
+    setEditorPaintLock(false);
+    chooseDifficulty(() => {
+      S.phase = 'setup';
+      document.body.classList.remove('menu-open');
+      $('#setup').hidden = false;
+      $('#setup').classList.remove('hidden');
+      $('#lobbyInfo').hidden = true;
+      $('#startGame').hidden = false;
+      document.body.classList.add('setup-open');
+      paint();
+      setHint(`Playing "${S.customMapMeta.name}" — pick a nation to begin`, true);
+    }, () => {
+      $('#communityMenu').hidden = false;
+    }, `Map: ${S.customMapMeta.name}`);
+  }
+
+  function launchCustomMapMultiplayer(mapData) {
+    applyCustomMap(mapData);
+    $('#communityMenu').hidden = true;
+    $('#mainMenu').hidden = true;
+    document.body.classList.remove('editor-open');
+    setEditorPaintLock(false);
+    const card = el('div', 'modal-inner');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Community Multiplayer</p><h3>${esc(S.customMapMeta.name)}</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <p style="font-size:12.5px;color:var(--paper-dim);margin-bottom:12px;">Host a new room with this custom map so friends can join and claim nations, or join an existing room.</p>
+      <div class="menu-buttons" style="margin-top:0;">
+        <button type="button" class="btn btn-primary btn-wide" id="commMpCreate">Create Multiplayer Room</button>
+        <button type="button" class="btn btn-ghost btn-wide" id="commMpJoin">Join Room with Code</button>
+        <button type="button" class="btn btn-ghost btn-wide" data-close>Cancel</button>
+      </div>`;
+    openModal(card);
+    $('#commMpCreate', card).addEventListener('click', () => {
+      closeModal();
+      $('#btnCreateRoom').click();
+    });
+    $('#commMpJoin', card).addEventListener('click', () => {
+      closeModal();
+      $('#btnJoinRoom').click();
+    });
+  }
+
+  function renderCommunityList() {
+    const list = $('#commList');
+    const notice = $('#commNotice');
+    if (!list) return;
+    if (notice) {
+      if (communityNeedsSql) {
+        notice.hidden = false;
+        notice.innerHTML = `<span>Supabase <code>community_maps</code> table not created yet — showing locally saved maps.</span>
+          <button type="button" class="btn btn-mini btn-primary" id="commSqlBtn">Setup SQL</button>`;
+        $('#commSqlBtn', notice).addEventListener('click', showSupabaseTableSetupModal);
+      } else {
+        notice.hidden = true;
+      }
+    }
+    const q = ($('#commSearch')?.value || '').trim().toLowerCase();
+    const rows = communityMapsCache.filter((m) =>
+      m.name.toLowerCase().includes(q) || m.author.toLowerCase().includes(q)
+    );
+    list.textContent = '';
+    if (!rows.length) {
+      list.appendChild(el('p', 'empty', 'No published maps found yet. Open Map Editor and click Publish (or Load File) to add one!'));
+      return;
+    }
+    for (const m of rows) {
+      const row = el('div', 'comm-map-row');
+      const when = m.createdAt ? new Date(m.createdAt).toLocaleDateString() : '';
+      const meta = el('div', 'comm-map-meta');
+      meta.innerHTML = `
+        <strong>${esc(m.name)}</strong>
+        <span>By ${esc(m.author)} · ${m.countryCount || m.data?.nations?.length || 0} countries · ${esc(m.source)}${when ? ` · ${when}` : ''}</span>`;
+      const acts = el('div', 'comm-map-actions');
+      const spBtn = el('button', 'btn btn-sm btn-primary', 'Singleplayer');
+      const mpBtn = el('button', 'btn btn-sm btn-ghost', 'Multiplayer');
+      const edBtn = el('button', 'btn btn-sm btn-ghost', 'Edit');
+      spBtn.addEventListener('click', () => launchCustomMapSingleplayer(m.data));
+      mpBtn.addEventListener('click', () => launchCustomMapMultiplayer(m.data));
+      edBtn.addEventListener('click', () => {
+        try {
+          applyCustomMap(m.data);
+          openMapEditor(true);
+        } catch (err) { toast(err.message, 'warn'); }
+      });
+      acts.append(spBtn, mpBtn, edBtn);
+      row.append(meta, acts);
+      list.appendChild(row);
+    }
+  }
+
+  async function openCommunityMenu() {
+    $('#mainMenu').hidden = true;
+    $('#communityMenu').hidden = false;
+    renderCommunityList();
+    await fetchCommunityMaps();
+  }
+
   /* ---------------- difficulty ---------------- */
   function chooseDifficulty(onPick, onBack, note = '') {
     const menu = $('#difficultyMenu');
@@ -6816,22 +8034,28 @@
   function boot() {
     initData();
     initMap();
+    recomputeCountryNb();
     // Main menu first — fully cover the screen
     document.body.classList.add('menu-open');
     document.body.classList.remove('setup-open');
     $('#setup').hidden = true;
     $('#mainMenu').hidden = false;
     $('#multiMenu').hidden = true;
+    $('#communityMenu').hidden = true;
     renderCountryList('');
     paint();
     renderHUD();
 
     // Menu handlers
     $('#btnSingle').addEventListener('click', () => {
+      if (S.customMapActive) resetToDefaultWorld();
+      S.multiplayer = false;
       $('#mainMenu').hidden = true;
       chooseDifficulty(() => {
+        S.phase = 'setup';
         document.body.classList.remove('menu-open');
         $('#setup').hidden = false;
+        $('#setup').classList.remove('hidden');
         $('#lobbyInfo').hidden = true;
         $('#startGame').hidden = false;
         document.body.classList.add('setup-open');
@@ -6839,9 +8063,105 @@
       }, () => { $('#mainMenu').hidden = false; });
     });
     $('#btnMulti').addEventListener('click', () => {
+      if (S.customMapActive) resetToDefaultWorld();
       $('#mainMenu').hidden = true;
       $('#multiMenu').hidden = false;
     });
+    $('#btnCommunity')?.addEventListener('click', openCommunityMenu);
+    $('#btnEditor')?.addEventListener('click', () => openMapEditor(true));
+    $('#commBackBtn')?.addEventListener('click', () => {
+      $('#communityMenu').hidden = true;
+      $('#mainMenu').hidden = false;
+    });
+    $('#commRefreshBtn')?.addEventListener('click', fetchCommunityMaps);
+    $('#commSearch')?.addEventListener('input', renderCommunityList);
+    $('#commImportFileBtn')?.addEventListener('click', () => $('#commFileInput')?.click());
+    $('#commFileInput')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const r = new FileReader();
+      r.onload = () => {
+        try {
+          const parsed = JSON.parse(String(r.result || '{}'));
+          const rec = {
+            id: `file_${Date.now()}`,
+            name: parsed.name || file.name.replace(/\.json$/i, ''),
+            author: parsed.author || 'File',
+            countryCount: Array.isArray(parsed.nations) ? parsed.nations.length : 0,
+            createdAt: new Date().toISOString(),
+            data: parsed,
+          };
+          saveLocalCommunityMap(rec);
+          fetchCommunityMaps();
+          toast(`Loaded "${rec.name}"`, 'ok');
+        } catch (err) { toast('Invalid map JSON file', 'warn'); }
+      };
+      r.readAsText(file);
+      e.target.value = '';
+    });
+
+    // Editor HUD handlers
+    $('#edMapName')?.addEventListener('input', (e) => { S.customMapMeta.name = e.target.value; });
+    $('#edAuthorName')?.addEventListener('input', (e) => { S.customMapMeta.author = e.target.value; });
+    $('#edPaintLockBtn')?.addEventListener('click', () => setEditorPaintLock(!S.editorPaintLock));
+    $('#edImportBtn')?.addEventListener('click', () => $('#edFileInput')?.click());
+    $('#edFileInput')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const r = new FileReader();
+      r.onload = () => {
+        try {
+          const parsed = JSON.parse(String(r.result || '{}'));
+          applyCustomMap(parsed);
+          renderRail();
+          toast(`Loaded map "${S.customMapMeta.name}"`, 'ok');
+        } catch (err) { toast(err.message || 'Could not load map file', 'warn'); }
+      };
+      r.readAsText(file);
+      e.target.value = '';
+    });
+    $('#edExportBtn')?.addEventListener('click', exportEditorMapFile);
+    $('#edPublishBtn')?.addEventListener('click', publishEditorMap);
+    $('#edPlayBtn')?.addEventListener('click', () => {
+      const data = serializeCurrentMap();
+      const card = el('div', 'modal-inner');
+      card.innerHTML = `
+        <header class="modal-head">
+          <div><p class="eyebrow">Play Custom Map</p><h3>${esc(data.name)}</h3></div>
+          <button class="modal-x" data-close>×</button>
+        </header>
+        <p style="font-size:12.5px;color:var(--paper-dim);margin-bottom:12px;">Choose how you want to play this map.</p>
+        <div class="menu-buttons" style="margin-top:0;">
+          <button type="button" class="btn btn-primary btn-wide" id="edPlaySingle">Singleplayer</button>
+          <button type="button" class="btn btn-ghost btn-wide" id="edPlayMulti">Multiplayer</button>
+          <button type="button" class="btn btn-ghost btn-wide" data-close>Back to Editor</button>
+        </div>`;
+      openModal(card);
+      $('#edPlaySingle', card).addEventListener('click', () => { closeModal(); launchCustomMapSingleplayer(data); });
+      $('#edPlayMulti', card).addEventListener('click', () => { closeModal(); launchCustomMapMultiplayer(data); });
+    });
+    $('#edExitBtn')?.addEventListener('click', exitMapEditor);
+
+    // Drag-to-paint in Map Editor when Drag Paint lock is enabled
+    let edDragging = false;
+    mapSvg.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) e.preventDefault();
+      if (S.phase === 'editor' && S.editorPaintLock && e.button === 0) {
+        edDragging = true;
+        const ll = screenLL(e);
+        const p = ll ? landAt(ll[0], ll[1]) : null;
+        if (p) editorPaintProvince(p);
+      }
+    });
+    window.addEventListener('pointerup', () => { edDragging = false; });
+    mapSvg.addEventListener('pointermove', (e) => {
+      if (edDragging && S.phase === 'editor' && S.editorPaintLock) {
+        const ll = screenLL(e);
+        const p = ll ? landAt(ll[0], ll[1]) : null;
+        if (p) editorPaintProvince(p);
+      }
+    });
+
     $('#btnBackMenu').addEventListener('click', () => {
       $('#multiMenu').hidden = true;
       $('#mainMenu').hidden = false;
@@ -6854,6 +8174,7 @@
         S.roomCode = created.code; S.multiplayer = true;
         $('#roomCode').textContent = created.code; $('#roomInfo').hidden = false;
         $('#multiMenu').hidden = true;
+        $('#setup').classList.remove('hidden');
         chooseDifficulty(() => joinRoom(created.code, true), null, `Room code: ${created.code}`);
       } catch (e) { alert(e.message); }
     });
@@ -6866,14 +8187,15 @@
         mpSessionToken = joined.token; mpRoomId = joined.roomId;
         S.roomCode = joined.code; S.multiplayer = true;
         $('#roomCode').textContent = joined.code; $('#roomInfo').hidden = false;
+        $('#setup').classList.remove('hidden');
         await joinRoom(joined.code, false);
       } catch (e) { alert(e.message); }
     });
 
     $('#countrySearch').addEventListener('input', (e) => renderCountryList(e.target.value));
     $('#randomPick').addEventListener('click', () => {
-      const pool = [...S.nations.values()];
-      selectNation(pool[Math.floor(Math.random() * pool.length)].id);
+      const pool = playableNations();
+      if (pool.length) selectNation(pool[Math.floor(Math.random() * pool.length)].id);
     });
     $('#startGame').addEventListener('click', startGame);
     $('#hostStartBtn')?.addEventListener('click', startServerGame);
@@ -6884,7 +8206,6 @@
     mapSvg.addEventListener('click', onMapClick);
     mapSvg.addEventListener('contextmenu', onMapContext);
     mapSvg.addEventListener('pointermove', updateDockGhost);
-    mapSvg.addEventListener('pointerdown', (e) => { if (e.button === 2) e.preventDefault(); });
     $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -6979,7 +8300,7 @@
 
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:') {
       window.__AOW = {
-        S, CONFIG, IDEOLOGIES, POLITICAL_CHOICES, RESEARCH_TREE, TREATIES, ideoAffinity, ideologyColor, nationFlagUrl, nationNameForIdeo,
+        S, CONFIG, IDEOLOGIES, POLITICAL_CHOICES, RESEARCH_TREE, TREATIES, ideoAffinity, ideologyColor, nationFlagUrl, nationFlagUrlForIdeo, nationNameForIdeo,
         landAt, findPath, findSeaPath, findNearestOwnedCoast, openBuild, openResearchTree, openFactory, openUniversity, openCity, openDock, openAirbase,
         buildingProv, buildingState, syncBuildingsInProvince, hasResearch, unlockResearch, uniRateOf, totalRPRate,
         militaryStrengthOf, nationStateSummary, warCondition,
@@ -6991,6 +8312,9 @@
         rebuildOutlines, notifyAllyWarDeclaration, callDefensiveAllies,
         applyProductivity, refreshPoliticalChoices, declareWarAsPlayer, triggerRebellion, tickRebellions,
         pushAlert, dismissAlert, renderAlerts,
+        openMapEditor, exitMapEditor, editorAddCountry, editorDeleteCountry, editorPaintProvince,
+        openFlagEditor, serializeCurrentMap, applyCustomMap, resetToDefaultWorld,
+        openCommunityMenu, fetchCommunityMaps, publishEditorMap,
       };
     }
   }

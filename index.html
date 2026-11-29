@@ -48,6 +48,17 @@
         <span>Build</span>
       </button>
     </div>
+    <div class="editor-hud-bar" id="editorHudBar" hidden>
+      <label class="ed-field-inline"><span>Map</span><input id="edMapName" type="text" maxlength="48" placeholder="Map name…" value="Custom World" /></label>
+      <label class="ed-field-inline"><span>By</span><input id="edAuthorName" type="text" maxlength="32" placeholder="Author…" value="Player" /></label>
+      <button class="btn btn-sm btn-ghost" id="edPaintLockBtn" title="Toggle drag-to-paint mode (locks map pan while painting)">Drag Paint: Off</button>
+      <button class="btn btn-sm btn-ghost" id="edImportBtn" title="Load map JSON file">Import</button>
+      <button class="btn btn-sm btn-ghost" id="edExportBtn" title="Save map as JSON file">Save File</button>
+      <button class="btn btn-sm btn-primary" id="edPublishBtn" title="Upload map to Community">Publish</button>
+      <button class="btn btn-sm btn-build" id="edPlayBtn" title="Play this map now">Play</button>
+      <button class="btn btn-sm btn-ghost" id="edExitBtn" title="Return to Main Menu">Menu</button>
+      <input id="edFileInput" type="file" accept=".json,application/json" hidden />
+    </div>
   </header>
 
   <main class="stage">
@@ -139,6 +150,8 @@
       <div class="menu-buttons">
         <button class="btn btn-primary btn-wide" id="btnSingle">Singleplayer</button>
         <button class="btn btn-primary btn-wide" id="btnMulti">Multiplayer</button>
+        <button class="btn btn-ghost btn-wide" id="btnCommunity">Community</button>
+        <button class="btn btn-ghost btn-wide" id="btnEditor">Map Editor</button>
       </div>
     </div>
   </div>
@@ -205,6 +218,29 @@
         <button class="btn btn-ghost btn-wide difficulty-opt" data-difficulty="hard"><strong>Hard</strong><span>Ruthless rivals out to take over the world</span></button>
         <button class="btn btn-ghost btn-wide" id="difficultyBack">Back</button>
       </div>
+    </div>
+  </div>
+
+  <div class="main-menu" id="communityMenu" hidden>
+    <div class="community-card">
+      <div class="comm-head">
+        <div>
+          <p class="eyebrow">Community Maps</p>
+          <h2>Published Worlds</h2>
+        </div>
+        <div class="comm-head-actions">
+          <button class="btn btn-sm btn-ghost" id="commImportFileBtn">Load File</button>
+          <button class="btn btn-sm btn-ghost" id="commRefreshBtn">Refresh</button>
+          <button class="btn btn-sm btn-ghost" id="commBackBtn">Back</button>
+          <input id="commFileInput" type="file" accept=".json,application/json" hidden />
+        </div>
+      </div>
+      <label class="search-wrap comm-search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <input id="commSearch" type="text" placeholder="Search community maps by name or author…" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="comm-notice" id="commNotice" hidden></div>
+      <div class="comm-list" id="commList"></div>
     </div>
   </div>
 
