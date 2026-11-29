@@ -207,34 +207,66 @@
   let mpLastBuildingsJson = "";
   let mpVisualFrame = 0;
   let mpLastSnapshotAt = 0;
-  let mpPollInFlight = false;
+  let mpPollPromise = null;
+  let mpPollQueued = null;
+  let mpLoopId = 0;
+  let mpAppliedVersion = -1;
+  let mpUpdateGap = 900; // recent ms between server movement updates, leaning towards the slower ones
+  let mpLastRelationsJson = '';
+  let mpLastRailKey = '';
+  let mpDrawnBuildingsKey = '';
 
+  // Per frame, only slide the markers that are moving. Full redraws happen once per snapshot.
   function scheduleMultiplayerUnitAnimation() {
     if (mpVisualFrame) return;
     const frame = now => {
       mpVisualFrame = 0;
-      let armiesChanged = false, shipsChanged = false, planesChanged = false, active = false;
-      for (const [items, flag] of [[S.armies, "army"], [S.ships, "ship"], [S.planes, "plane"]]) {
+      let active = false, finished = false;
+      const scale = (1 / S.k).toFixed(3);
+      for (const [items, nodes] of [[S.armies, armyNodes], [S.ships, shipNodes], [S.planes, planeNodes]]) {
         for (const unit of items) {
           const tween = unit.mpTween;
           if (!tween) continue;
           const t = Math.max(0, Math.min(1, (now - tween.start) / tween.duration));
           unit.lon = tween.fromLon + (tween.toLon - tween.fromLon) * t;
           unit.lat = tween.fromLat + (tween.toLat - tween.fromLat) * t;
-          if (t >= 1) unit.mpTween = null;
+          if (t >= 1) { unit.mpTween = null; finished = true; }
           else active = true;
-          if (flag === "army") armiesChanged = true;
-          else if (flag === "ship") shipsChanged = true;
-          else planesChanged = true;
+          const node = nodes.get(unit.id);
+          if (!node) continue;
+          const [x, y] = llXY(unit.lon, unit.lat);
+          node.dataset.x = x.toFixed(2);
+          node.dataset.y = y.toFixed(2);
+          node.setAttribute('transform', `translate(${node.dataset.x},${node.dataset.y}) scale(${scale})`);
         }
       }
-      if (armiesChanged) renderArmies();
-      if (shipsChanged) renderShips();
-      if (planesChanged) renderPlanes();
       if (active) mpVisualFrame = requestAnimationFrame(frame);
-      else renderRail();
+      if (finished) refreshMultiplayerRail();
     };
     mpVisualFrame = requestAnimationFrame(frame);
+  }
+  // Rebuilding the side panel resets scrolling and can swallow clicks, so only do it when its content changed.
+  function refreshMultiplayerRail() {
+    const unitKey = u => [u.id, u.cid, Math.round(u.inf ?? u.hp ?? 0), u.lvl, u.cargo && Math.round(u.cargo.inf), !!u.moving, !!u.battling];
+    const selected = S.armies.find(a => a.id === S.selArmy) || S.ships.find(s => s.id === S.selShip) || S.planes.find(p => p.id === S.selPlane);
+    const here = selected && !selected.mpTween ? landAt(selected.lon, selected.lat) : null;
+    const key = JSON.stringify([
+      S.railMode, S.selNation, S.selProv?.pid, selected?.id, here?.pid,
+      Math.floor(S.pp), Math.round(S.productivity), S.research, mpLastRelationsJson,
+      S.provs.map(p => p.owner).join(), mpBuildingsKey(), S.nukes.length,
+      S.armies.map(unitKey), S.ships.map(unitKey), S.planes.map(unitKey),
+    ]);
+    if (key === mpLastRailKey) return;
+    mpLastRailKey = key;
+    const scroller = $('#railBody');
+    const top = scroller.scrollTop;
+    renderRail();
+    scroller.scrollTop = top;
+  }
+  // Only the building fields that are visible on screen (ignores internal server timers).
+  function mpBuildingsKey() {
+    return JSON.stringify([S.cities, S.factories, S.universities, S.docks, S.airbases]
+      .map(list => list.map(b => [b.id, b.cid, b.name, b.level, b.active, b.lon, b.lat, b.provId])));
   }
   async function mpRequest(action, data = {}) {
     const maxConflictRetries = action === "command" ? 8 : 0;
@@ -259,10 +291,15 @@
     }
   }
   function applyServerWorld(state, version) {
-    if (!state || state.phase !== "running" || version < mpLastVersion) return;
+    if (!state || state.phase !== "running") return;
+    // A reply older than what is on screen must never move the world backwards.
+    if (version < mpAppliedVersion) { mpLastVersion = mpAppliedVersion; return; }
+    const first = mpAppliedVersion < 0;
     const now = performance.now();
-    const snapshotDuration = mpLastSnapshotAt ? Math.max(250, Math.min(1400, now - mpLastSnapshotAt)) : 900;
-    mpLastSnapshotAt = now;
+    // Slightly longer than the usual gap, so units are still gliding when the next update lands.
+    const tweenDuration = Math.max(300, Math.min(2500, mpUpdateGap * 1.15));
+    let unitsMoved = false;
+    mpAppliedVersion = version;
     mpLastVersion = version;
 
     // The map is static for most ticks. Only rebuild expensive SVG layers when ownership actually changes.
@@ -282,8 +319,7 @@
 
     const buildings = state.buildings || [];
     const buildingsJson = JSON.stringify(buildings);
-    const buildingsChanged = buildingsJson !== mpLastBuildingsJson;
-    if (buildingsChanged) {
+    if (buildingsJson !== mpLastBuildingsJson) {
       mpLastBuildingsJson = buildingsJson;
       const convert = b => ({ ...b, cid: b.nationId, provId: b.provinceId });
       S.cities = buildings.filter(b => b.kind === "city").map(convert);
@@ -292,6 +328,9 @@
       S.docks = buildings.filter(b => b.kind === "dock").map(convert);
       S.airbases = buildings.filter(b => b.kind === "airbase").map(convert);
     }
+    const buildingsKey = mpBuildingsKey();
+    const buildingsChanged = buildingsKey !== mpDrawnBuildingsKey;
+    mpDrawnBuildingsKey = buildingsKey;
 
     const mergeUnits = (incoming, current, kind) => {
       const previous = new Map(current.map(x => [String(x.id), x]));
@@ -299,16 +338,23 @@
         const unit = previous.get(String(remote.id)) || {};
         const fromLon = Number(unit.lon ?? remote.lon), fromLat = Number(unit.lat ?? remote.lat);
         const toLon = Number(remote.lon), toLat = Number(remote.lat);
+        const tween = unit.mpTween;
+        const target = unit.mpTarget;
+        const newTarget = !target || Math.abs(toLon - target.lon) > 0.00001 || Math.abs(toLat - target.lat) > 0.00001;
         Object.assign(unit, remote, { cid: remote.nationId });
-        if (Number.isFinite(toLon) && Number.isFinite(toLat) &&
-            (Math.abs(toLon - fromLon) > 0.00001 || Math.abs(toLat - fromLat) > 0.00001)) {
+        unit.mpTarget = { lon: toLon, lat: toLat };
+        unit.moving = !!remote.target;
+        if (!newTarget) {
+          // Same destination as before: let the current glide finish instead of restarting it.
+          unit.mpTween = tween || null;
+          unit.lon = tween ? fromLon : toLon; unit.lat = tween ? fromLat : toLat;
+        } else if (target && Number.isFinite(toLon) && Number.isFinite(toLat)) {
+          unitsMoved = true;
           unit.lon = fromLon; unit.lat = fromLat;
-          unit.mpTween = { fromLon, fromLat, toLon, toLat, start: now, duration: snapshotDuration };
-          unit.moving = !!remote.target;
+          unit.mpTween = { fromLon, fromLat, toLon, toLat, start: now, duration: tweenDuration };
         } else {
           unit.mpTween = null;
           unit.lon = toLon; unit.lat = toLat;
-          unit.moving = !!remote.target;
         }
         if (kind === "army") { unit.inf = remote.infantry; unit.lvl = 1; }
         return unit;
@@ -318,6 +364,16 @@
     S.ships = mergeUnits(state.ships, S.ships, "ship");
     S.planes = mergeUnits(state.planes, S.planes, "plane");
     S.nukes = (state.nukes || []).map(x => ({ ...x, cid: x.nationId }));
+    if (unitsMoved) {
+      const gap = now - mpLastSnapshotAt;
+      // Long gaps mean nothing was moving, so they say nothing about the server's pace.
+      // Grow at once when updates slow down, shrink gently when they speed up again.
+      if (mpLastSnapshotAt && gap < 3000) mpUpdateGap = gap > mpUpdateGap ? gap : mpUpdateGap * 0.85 + Math.max(200, gap) * 0.15;
+      mpLastSnapshotAt = now;
+    }
+    const relationsJson = JSON.stringify(state.relations || {});
+    const relationsChanged = relationsJson !== mpLastRelationsJson;
+    mpLastRelationsJson = relationsJson;
     S.pairRel = new Map(Object.entries(state.relations || {}));
     if (S.player) {
       S.res = Number(state.resources?.[S.player]) || 0;
@@ -329,31 +385,61 @@
     }
     S.startedAt = Date.now() - (Number(state.tick) || 0) * 1000;
     S.phase = "play";
-    if (mapChanged) { paint(); rebuildBorders(); recomputeNeighbours(); }
-    if (buildingsChanged) renderAssets();
+    if (first || mapChanged) { recomputeNeighbours(); paint(); }
+    else if (relationsChanged) { rebuildOutlines(); renderAssets(); }
+    else if (buildingsChanged) renderAssets();
     renderHUD();
-    renderArmies(); renderShips(); renderPlanes(); renderRail(); renderAlerts();
+    renderArmies(); renderShips(); renderPlanes();
+    refreshMultiplayerRail();
+    if (first) renderAlerts();
     scheduleMultiplayerUnitAnimation();
     $('#setup').classList.add('hidden');
     document.body.classList.remove('setup-open');
   }
-  async function pollMultiplayer() {
-    if (mpPollInFlight) return;
-    mpPollInFlight = true;
+  // One request at a time. A caller that arrives mid-request gets a fresh one right after it,
+  // so "send command, then refresh" always sees the result of that command.
+  function pollMultiplayer() {
+    const run = () => {
+      if (!mpPollPromise) mpPollPromise = fetchMultiplayer().finally(() => { mpPollPromise = null; });
+      return mpPollPromise;
+    };
+    if (!mpPollPromise) return run();
+    if (!mpPollQueued) mpPollQueued = mpPollPromise.then(() => { mpPollQueued = null; return run(); });
+    return mpPollQueued;
+  }
+  async function refreshMultiplayerLobby() {
+    mpLastLobbyAt = Date.now();
+    const lobby = await mpRequest("lobby");
+    updateLobby((lobby.players || []).map(p => ({ id: p.user_id || p.display_name, host: p.role === "host", name: p.display_name, cid: p.nation_id })));
+    return lobby;
+  }
+  async function fetchMultiplayer() {
     try {
-      const now = Date.now();
-      if (!mpLastLobbyAt || now - mpLastLobbyAt >= 5000) {
-        const lobby = await mpRequest("lobby");
-        mpLastLobbyAt = now;
-        updateLobby((lobby.players || []).map(p => ({ id: p.user_id || p.display_name, host: p.role === "host", name: p.display_name, cid: p.nation_id })));
-        if (lobby.room.status !== "running") return;
+      if (!mpLastLobbyAt || Date.now() - mpLastLobbyAt >= 5000) {
+        if (mpAppliedVersion >= 0) {
+          // In game, the lobby check runs alongside so it never delays a world update.
+          refreshMultiplayerLobby().catch(e => console.warn("Multiplayer lobby:", e.message));
+        } else if ((await refreshMultiplayerLobby()).room.status !== "running") return true;
       }
       const snap = await mpRequest("state", { sinceVersion: mpLastVersion, mapRevision: mpMapRevision });
-      if (snap.unchanged) return;
+      if (snap.unchanged) return true;
       if (S.pick && !S.player) S.player = S.pick;
-      if (snap.version !== mpLastVersion) applyServerWorld(snap.state, Number(snap.version));
-    } catch (e) { console.warn("Multiplayer poll:", e.message); }
-    finally { mpPollInFlight = false; }
+      applyServerWorld(snap.state, Number(snap.version));
+      return true;
+    } catch (e) { console.warn("Multiplayer poll:", e.message); return false; }
+  }
+  // Starts requests about 500ms apart. A slow reply is followed almost at once instead of
+  // waiting for the next fixed slot, and errors back off for a second.
+  async function startMultiplayerLoop() {
+    clearTimeout(mpPollTimer);
+    const id = ++mpLoopId;
+    const step = async () => {
+      const began = performance.now();
+      const ok = await pollMultiplayer();
+      if (id !== mpLoopId) return;
+      mpPollTimer = setTimeout(step, ok ? Math.max(80, 500 - (performance.now() - began)) : 1000);
+    };
+    await step();
   }
   async function startServerGame() {
     if (!S.pick) { toast("Choose a nation first", "warn"); return; }
@@ -6153,9 +6239,8 @@
     $('#startGame').hidden = true;
     $('#hostStartBtn').hidden = !isHost;
     setHint(isHost ? `Room ${code} created — share the code and choose a nation.` : `Joined room ${code}. Choose a nation.`, true);
-    if (mpPollTimer) clearInterval(mpPollTimer);
-    await pollMultiplayer();
-    mpPollTimer = setInterval(pollMultiplayer, 500);
+    mpAppliedVersion = -1;
+    await startMultiplayerLoop();
   }
 
   function updateLobby(players) {
