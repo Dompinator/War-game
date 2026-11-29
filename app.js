@@ -7071,6 +7071,14 @@ create policy "Public insert community_maps" on public.community_maps for insert
     writeAllSavedMaps(next);
   }
 
+  function signOutCurrentAccount() {
+    setActiveAccount(null);
+    if (supabase?.auth) {
+      supabase.auth.signOut().catch(() => {});
+    }
+    toast('Signed out', 'ok');
+  }
+
   function renderAccountChrome() {
     const bar = $('#menuAccountBar');
     if (bar) {
@@ -7080,22 +7088,31 @@ create policy "Public insert community_maps" on public.community_maps for insert
             <div class="acct-avatar">${avatarInnerHtml(currentAccount)}</div>
             <div class="acct-meta">
               <strong>${esc(currentAccount.username)}</strong>
-              <p class="acct-bio-preview">${esc(currentAccount.bio || 'No bio set yet — click Profile to add one')}</p>
+              <p class="acct-bio-preview">${esc(currentAccount.bio || 'No bio set yet — click Profile to edit')}</p>
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-ghost" id="btnMenuAccount">Profile</button>`;
+          <div class="menu-account-actions">
+            <button type="button" class="btn btn-sm btn-ghost" id="btnMenuAccount">Profile</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btnMenuSignOut">Sign Out</button>
+          </div>`;
+        $('#btnMenuAccount', bar)?.addEventListener('click', () => openAccountModal({ initialTab: 'profile' }));
+        $('#btnMenuSignOut', bar)?.addEventListener('click', () => signOutCurrentAccount());
       } else {
         bar.innerHTML = `
           <div class="menu-account-left">
             <div class="acct-avatar"><span>?</span></div>
             <div class="acct-meta">
               <strong>Not signed in</strong>
-              <p class="acct-bio-preview">Create an account to set a PFP, Bio &amp; save maps</p>
+              <p class="acct-bio-preview">Set PFP, Bio &amp; save your maps</p>
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-primary" id="btnMenuAccount">Sign In</button>`;
+          <div class="menu-account-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btnMenuSignIn">Sign In</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnMenuCreateAcct">Create Account</button>
+          </div>`;
+        $('#btnMenuSignIn', bar)?.addEventListener('click', () => openAccountModal({ authMode: 'signin' }));
+        $('#btnMenuCreateAcct', bar)?.addEventListener('click', () => openAccountModal({ authMode: 'signup' }));
       }
-      $('#btnMenuAccount', bar)?.addEventListener('click', () => openAccountModal());
     }
 
     for (const id of ['#edAccountBtn', '#commAccountBtn']) {
@@ -7358,6 +7375,10 @@ create policy "Public insert community_maps" on public.community_maps for insert
       }
     };
 
+    const bindCloseBtns = () => {
+      card.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeModal));
+    };
+
     const renderBody = () => {
       if (!currentAccount) {
         card.innerHTML = `
@@ -7423,6 +7444,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
             toast(err.message || 'Authentication failed', 'warn');
           }
         });
+        bindCloseBtns();
         return;
       }
 
@@ -7459,6 +7481,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
           saveEditorMapToAccount(false);
           renderSavedMapsList(listWrap);
         });
+        bindCloseBtns();
         return;
       }
 
@@ -7520,8 +7543,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         });
       });
       $('#acctSignOutBtn', bodyEl).addEventListener('click', () => {
-        setActiveAccount(null);
-        toast('Signed out', 'ok');
+        signOutCurrentAccount();
         closeModal();
       });
       $('#acctProfileForm', bodyEl).addEventListener('submit', async (e) => {
@@ -7538,6 +7560,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
           toast(err.message || 'Could not update profile', 'warn');
         }
       });
+      bindCloseBtns();
     };
 
     renderBody();

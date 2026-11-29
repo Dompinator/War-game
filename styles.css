@@ -545,7 +545,7 @@ button { font: inherit; color: inherit; }
 
 /* ---------- modal ---------- */
 .modal {
-  position: fixed; inset: 0; z-index: 60;
+  position: fixed; inset: 0; z-index: 300;
   display: grid; place-items: center;
   background: rgba(3, 8, 9, 0.72);
   backdrop-filter: blur(4px);
@@ -598,7 +598,7 @@ button { font: inherit; color: inherit; }
 /* ---------- toasts ---------- */
 .toasts {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-  z-index: 80; display: flex; flex-direction: column; gap: 6px; align-items: center;
+  z-index: 320; display: flex; flex-direction: column; gap: 6px; align-items: center;
   pointer-events: none;
 }
 .toast {
@@ -2308,6 +2308,13 @@ body.editor-open.paint-lock #provinces path {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+.menu-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
 }
 .acct-avatar,
 .acct-avatar-sm {
