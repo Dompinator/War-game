@@ -52,10 +52,13 @@
       <label class="ed-field-inline"><span>Map</span><input id="edMapName" type="text" maxlength="48" placeholder="Map name…" value="Custom World" /></label>
       <label class="ed-field-inline"><span>By</span><input id="edAuthorName" type="text" maxlength="32" placeholder="Author…" value="Player" /></label>
       <button class="btn btn-sm btn-ghost" id="edPaintLockBtn" title="Toggle drag-to-paint mode (locks map pan while painting)">Drag Paint: Off</button>
+      <button class="btn btn-sm btn-primary" id="edSaveBtn" title="Save map to your account">Save</button>
+      <button class="btn btn-sm btn-ghost" id="edExportBtn" title="Download map as JSON file">Download</button>
+      <button class="btn btn-sm btn-ghost" id="edMyMapsBtn" title="Open maps saved to your account">My Maps</button>
       <button class="btn btn-sm btn-ghost" id="edImportBtn" title="Load map JSON file">Import</button>
-      <button class="btn btn-sm btn-ghost" id="edExportBtn" title="Save map as JSON file">Save File</button>
-      <button class="btn btn-sm btn-primary" id="edPublishBtn" title="Upload map to Community">Publish</button>
+      <button class="btn btn-sm btn-ghost" id="edPublishBtn" title="Upload map to Community">Publish</button>
       <button class="btn btn-sm btn-build" id="edPlayBtn" title="Play this map now">Play</button>
+      <button class="btn btn-sm btn-ghost ed-account-btn" id="edAccountBtn" title="Open your account profile & saved maps"></button>
       <button class="btn btn-sm btn-ghost" id="edExitBtn" title="Return to Main Menu">Menu</button>
       <input id="edFileInput" type="file" accept=".json,application/json" hidden />
     </div>
@@ -144,6 +147,7 @@
 
   <div class="main-menu" id="mainMenu">
     <div class="menu-card">
+      <div class="menu-account-bar" id="menuAccountBar"></div>
       <p class="eyebrow">Atlas of War</p>
       <h2>Choose your mode</h2>
       <p class="lede">Command a nation in real time. Singleplayer against AI, or Multiplayer with friends.</p>
@@ -229,6 +233,7 @@
           <h2>Published Worlds</h2>
         </div>
         <div class="comm-head-actions">
+          <button class="btn btn-sm btn-ghost ed-account-btn" id="commAccountBtn" title="Account profile"></button>
           <button class="btn btn-sm btn-ghost" id="commImportFileBtn">Load File</button>
           <button class="btn btn-sm btn-ghost" id="commRefreshBtn">Refresh</button>
           <button class="btn btn-sm btn-ghost" id="commBackBtn">Back</button>

@@ -1582,15 +1582,23 @@ body.editor-open #nukeBtn,
 body.editor-open .dispatch {
   display: none !important;
 }
+body.editor-open .hud {
+  height: auto;
+  min-height: var(--hud-h);
+  padding: 8px var(--space-4);
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
 body.editor-open #editorHudBar {
   display: flex;
 }
 .editor-hud-bar {
   display: none;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 6px;
   margin-left: auto;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   min-width: 0;
 }
 .editor-hud-bar[hidden] { display: none !important; }
@@ -2271,6 +2279,228 @@ body.editor-open.paint-lock #provinces path {
 
 @media (max-width: 980px) {
   .editor-hud-bar { flex-wrap: wrap; }
-  .fe-body { grid-template-columns: 1fr; }
+  .fe-workspace { grid-template-columns: 1fr; }
 }
+
+/* Quick save bar inside Map Editor right panel */
+.ed-quick-save-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+/* Accounts, Profile (PFP & Bio), and Saved Maps */
+.menu-account-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.03);
+  text-align: left;
+}
+.menu-account-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.acct-avatar,
+.acct-avatar-sm {
+  border-radius: 50%;
+  border: 1px solid var(--gold-line);
+  background: var(--panel-2);
+  color: var(--gold);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+.acct-avatar { width: 38px; height: 38px; font-size: 13px; }
+.acct-avatar-lg {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 2px solid var(--gold-line);
+  background: var(--panel-2);
+  color: var(--gold);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+  font-size: 22px;
+  font-weight: 600;
+}
+.acct-avatar-sm { width: 20px; height: 20px; font-size: 9.5px; }
+.acct-avatar img,
+.acct-avatar-sm img,
+.acct-avatar-lg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.acct-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.acct-meta strong {
+  display: block;
+  font-size: 13px;
+  color: var(--paper);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acct-bio-preview {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ed-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.account-modal { width: min(600px, 94vw); max-height: 90vh; overflow-y: auto; }
+.acct-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  margin-bottom: var(--space-3);
+}
+.acct-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.025);
+  margin-bottom: var(--space-3);
+}
+.acct-pfp-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.acct-pfp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acct-pfp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acct-pfp-preset {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+.acct-pfp-preset:hover { border-color: var(--gold); transform: scale(1.06); }
+.acct-pfp-preset img { width: 100%; height: 100%; display: block; object-fit: cover; }
+
+.acct-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.acct-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.acct-form input[type="text"],
+.acct-form input[type="password"],
+.acct-form input[type="email"],
+.acct-form textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(4, 10, 11, 0.72);
+  color: var(--paper);
+  font: inherit;
+  font-size: 12.5px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.acct-form textarea {
+  min-height: 76px;
+  resize: vertical;
+  line-height: 1.45;
+}
+.acct-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.acct-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.025);
+}
+.acct-saved-meta { min-width: 0; }
+.acct-saved-meta strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--paper);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acct-saved-meta span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.acct-saved-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.comm-author-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px 1px 2px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--paper-dim);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.comm-author-btn:hover { border-color: var(--gold); color: var(--paper); }
+
 

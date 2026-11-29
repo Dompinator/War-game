@@ -6974,8 +6974,11 @@
     if (payload) roomChannel.send({ type: 'broadcast', event: 'playerState', payload });
   }
 
-  /* ---------------- custom map serialization, editor & flag editor ---------------- */
+  /* ---------------- Accounts (PFP, Bio, Saved Maps) & Custom Maps ---------------- */
   const LOCAL_MAPS_KEY = 'aow_local_community_maps_v1';
+  const ACCOUNTS_KEY = 'aow_accounts_v1';
+  const ACTIVE_ACCOUNT_KEY = 'aow_active_account_id_v1';
+  const ACCOUNT_MAPS_KEY = 'aow_account_maps_v1';
   const COMMUNITY_SQL_SNIPPET = `create table if not exists public.community_maps (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -6987,6 +6990,645 @@
 alter table public.community_maps enable row level security;
 create policy "Public read community_maps" on public.community_maps for select using (true);
 create policy "Public insert community_maps" on public.community_maps for insert with check (true);`;
+
+  const PFP_PRESETS = [
+    { label: 'Gold Crown', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#132528"/><path d="M12 44 L16 22 L27 32 L32 18 L37 32 L48 22 L52 44 Z" fill="#d8a648"/><rect x="13" y="46" width="38" height="5" rx="2" fill="#d8a648"/></svg>' },
+    { label: 'Red Star', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#5e1312"/><polygon points="32,12 37.8,25.4 52.2,26.6 41.3,36 44.6,50 32,42.6 19.4,50 22.7,36 11.8,26.6 26.2,25.4" fill="#f5cf5b"/></svg>' },
+    { label: 'Imperial Eagle', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#181c22"/><path d="M32 13 L37 22 L50 18 L42 29 L50 38 L37 34 L32 49 L27 34 L14 38 L22 29 L14 18 L27 22 Z" fill="#d8a648"/></svg>' },
+    { label: 'Naval Anchor', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#10273f"/><circle cx="32" cy="18" r="5" fill="none" stroke="#ece5d5" stroke-width="3.5"/><path d="M32 23 V48 M21 29 H43 M18 39 C18 47 25 51 32 51 C39 51 46 47 46 39" fill="none" stroke="#ece5d5" stroke-width="3.8" stroke-linecap="round"/></svg>' },
+    { label: 'Shield Crest', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1c3a2f"/><path d="M17 14 H47 V32 C47 43 32 51 32 51 C32 51 17 43 17 32 Z" fill="#ece5d5"/><path d="M32 17 V47 M20 31 H44" stroke="#1c3a2f" stroke-width="4"/></svg>' },
+    { label: 'Compass Rose', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#0d1e1f"/><polygon points="32,10 37,27 54,32 37,37 32,54 27,37 10,32 27,27" fill="#d8a648"/><circle cx="32" cy="32" r="5" fill="#0d1e1f"/></svg>' },
+  ].map((p) => ({ label: p.label, url: `data:image/svg+xml,${encodeURIComponent(p.svg)}` }));
+
+  let currentAccount = null;
+
+  const accountInitials = (name) => {
+    const clean = String(name || 'A').trim();
+    const parts = clean.split(/\s+/).filter(Boolean);
+    return (parts.length >= 2 ? (parts[0][0] + parts[1][0]) : clean.slice(0, 2)).toUpperCase() || 'A';
+  };
+
+  function avatarInnerHtml(acctOrProfile, fallbackName = 'Player') {
+    const pfp = acctOrProfile?.pfp || '';
+    const nm = acctOrProfile?.username || acctOrProfile?.name || fallbackName;
+    if (pfp) return `<img src="${esc(pfp)}" alt="" />`;
+    return `<span>${esc(accountInitials(nm))}</span>`;
+  }
+
+  function hashSecret(pw) {
+    let h1 = 2166136261;
+    let h2 = 0x9e3779b9;
+    const s = `aow_salt_v1:${String(pw || '')}`;
+    for (let i = 0; i < s.length; i++) {
+      h1 ^= s.charCodeAt(i);
+      h1 = Math.imul(h1, 16777619);
+      h2 ^= s.charCodeAt(i) + i;
+      h2 = Math.imul(h2, 2246822519);
+    }
+    return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}`;
+  }
+
+  function readAccountsStore() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeAccountsStore(store) {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(store));
+  }
+
+  function readAllSavedMaps() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ACCOUNT_MAPS_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeAllSavedMaps(list) {
+    localStorage.setItem(ACCOUNT_MAPS_KEY, JSON.stringify(list));
+  }
+
+  function getAccountSavedMaps(ownerId = currentAccount?.id) {
+    if (!ownerId) return [];
+    return readAllSavedMaps().filter((m) => m.ownerId === ownerId);
+  }
+
+  function saveMapRecordForAccount(record) {
+    const all = readAllSavedMaps().filter((m) => m.id !== record.id);
+    all.unshift(record);
+    writeAllSavedMaps(all.slice(0, 60));
+  }
+
+  function deleteAccountSavedMap(mapId) {
+    if (!currentAccount) return;
+    const next = readAllSavedMaps().filter((m) => !(m.id === mapId && m.ownerId === currentAccount.id));
+    writeAllSavedMaps(next);
+  }
+
+  function renderAccountChrome() {
+    const bar = $('#menuAccountBar');
+    if (bar) {
+      if (currentAccount) {
+        bar.innerHTML = `
+          <div class="menu-account-left">
+            <div class="acct-avatar">${avatarInnerHtml(currentAccount)}</div>
+            <div class="acct-meta">
+              <strong>${esc(currentAccount.username)}</strong>
+              <p class="acct-bio-preview">${esc(currentAccount.bio || 'No bio set yet — click Profile to add one')}</p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnMenuAccount">Profile</button>`;
+      } else {
+        bar.innerHTML = `
+          <div class="menu-account-left">
+            <div class="acct-avatar"><span>?</span></div>
+            <div class="acct-meta">
+              <strong>Not signed in</strong>
+              <p class="acct-bio-preview">Create an account to set a PFP, Bio &amp; save maps</p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" id="btnMenuAccount">Sign In</button>`;
+      }
+      $('#btnMenuAccount', bar)?.addEventListener('click', () => openAccountModal());
+    }
+
+    for (const id of ['#edAccountBtn', '#commAccountBtn']) {
+      const btn = $(id);
+      if (!btn) continue;
+      if (currentAccount) {
+        btn.innerHTML = `<span class="acct-avatar-sm">${avatarInnerHtml(currentAccount)}</span><span>${esc(currentAccount.username)}</span>`;
+      } else {
+        btn.innerHTML = `<span class="acct-avatar-sm"><span>?</span></span><span>Account</span>`;
+      }
+    }
+
+    const authorIn = $('#edAuthorName');
+    if (authorIn && currentAccount && (!authorIn.value || authorIn.value === 'Player')) {
+      authorIn.value = currentAccount.username;
+      if (S.customMapMeta) S.customMapMeta.author = currentAccount.username;
+    }
+  }
+
+  function setActiveAccount(acct) {
+    currentAccount = acct ? { ...acct } : null;
+    if (acct) {
+      const store = readAccountsStore();
+      store[acct.id] = { ...acct };
+      writeAccountsStore(store);
+      localStorage.setItem(ACTIVE_ACCOUNT_KEY, acct.id);
+    } else {
+      localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
+    }
+    renderAccountChrome();
+  }
+
+  async function loadAccountSession() {
+    const activeId = localStorage.getItem(ACTIVE_ACCOUNT_KEY);
+    const store = readAccountsStore();
+    if (activeId && store[activeId]) {
+      currentAccount = { ...store[activeId] };
+    }
+    renderAccountChrome();
+
+    if (supabase?.auth) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const user = data?.session?.user;
+        if (user) {
+          const md = user.user_metadata || {};
+          const existing = store[user.id] || {};
+          const merged = {
+            id: user.id,
+            username: md.username || existing.username || (user.email || '').split('@')[0] || 'Commander',
+            email: user.email || existing.email || '',
+            passHash: existing.passHash || '',
+            pfp: md.pfp != null ? md.pfp : (existing.pfp || ''),
+            bio: md.bio != null ? md.bio : (existing.bio || ''),
+            createdAt: existing.createdAt || user.created_at || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          setActiveAccount(merged);
+        }
+      } catch {
+        // stay on local session seamlessly
+      }
+    }
+  }
+
+  async function registerAccount({ username, password, bio = '' }) {
+    const cleanName = String(username || '').trim();
+    if (cleanName.length < 2) throw new Error('Username must be at least 2 characters.');
+    if (String(password || '').length < 4) throw new Error('Password must be at least 4 characters.');
+
+    const store = readAccountsStore();
+    const dup = Object.values(store).find((a) => a.username.toLowerCase() === cleanName.toLowerCase());
+    if (dup) throw new Error('An account with that username already exists.');
+
+    let acctId = `acct_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    let email = cleanName.includes('@') ? cleanName : `${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.') || 'user'}@users.atlasofwar.local`;
+
+    if (supabase?.auth && cleanName.includes('@')) {
+      try {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { username: cleanName.split('@')[0], bio, pfp: '' } },
+        });
+        if (!error && data?.user?.id) acctId = data.user.id;
+      } catch {
+        // non-blocking fallback to local vault
+      }
+    }
+
+    const acct = {
+      id: acctId,
+      username: cleanName.includes('@') ? cleanName.split('@')[0] : cleanName,
+      email,
+      passHash: hashSecret(password),
+      pfp: '',
+      bio: String(bio || '').trim().slice(0, 240),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    setActiveAccount(acct);
+    return acct;
+  }
+
+  async function loginAccount({ username, password }) {
+    const cleanName = String(username || '').trim();
+    const pw = String(password || '');
+    if (!cleanName || !pw) throw new Error('Enter both username and password.');
+
+    const store = readAccountsStore();
+    const found = Object.values(store).find(
+      (a) => a.username.toLowerCase() === cleanName.toLowerCase() || (a.email && a.email.toLowerCase() === cleanName.toLowerCase())
+    );
+    if (found) {
+      if (found.passHash && found.passHash !== hashSecret(pw)) {
+        throw new Error('Incorrect password.');
+      }
+      setActiveAccount(found);
+      return found;
+    }
+
+    if (supabase?.auth && cleanName.includes('@')) {
+      const { data, error } = await supabase.auth.signInWithPassword({ email: cleanName, password: pw });
+      if (error || !data?.user) throw new Error(error?.message || 'Account not found.');
+      const md = data.user.user_metadata || {};
+      const acct = {
+        id: data.user.id,
+        username: md.username || cleanName.split('@')[0],
+        email: cleanName,
+        passHash: hashSecret(pw),
+        pfp: md.pfp || '',
+        bio: md.bio || '',
+        createdAt: data.user.created_at || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      setActiveAccount(acct);
+      return acct;
+    }
+    throw new Error('No account found with that username.');
+  }
+
+  async function updateAccountProfile({ username, bio, pfp }) {
+    if (!currentAccount) throw new Error('Not signed in.');
+    const cleanName = String(username || '').trim();
+    if (cleanName.length < 2) throw new Error('Username must be at least 2 characters.');
+
+    const updated = {
+      ...currentAccount,
+      username: cleanName,
+      bio: String(bio || '').trim().slice(0, 240),
+      pfp: pfp != null ? pfp : (currentAccount.pfp || ''),
+      updatedAt: new Date().toISOString(),
+    };
+    setActiveAccount(updated);
+
+    if (supabase?.auth) {
+      try {
+        await supabase.auth.updateUser({
+          data: { username: updated.username, bio: updated.bio, pfp: updated.pfp },
+        });
+      } catch {
+        // keep local update active
+      }
+    }
+    return updated;
+  }
+
+  function processPfpUpload(file, cb) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 144;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        cb(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function openAuthorProfileModal(profile) {
+    if (!profile) return;
+    const card = el('div', 'modal-inner account-modal');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Creator Profile</p><h3>${esc(profile.username || 'Player')}</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <div class="acct-profile-head">
+        <div class="acct-avatar-lg">${avatarInnerHtml(profile)}</div>
+        <div class="acct-pfp-controls">
+          <strong style="font-size:15px;color:var(--paper);">${esc(profile.username || 'Player')}</strong>
+          <p style="font-size:12.5px;color:var(--paper-dim);white-space:pre-wrap;line-height:1.5;">${esc(profile.bio || 'No bio added yet.')}</p>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-ghost" data-close>Close</button>
+      </div>`;
+    openModal(card);
+  }
+
+  function openAccountModal(opts = {}) {
+    let tab = currentAccount ? (opts.initialTab || 'profile') : 'auth';
+    let authMode = opts.authMode || 'signin';
+    let draftPfp = currentAccount?.pfp || '';
+
+    const card = el('div', 'modal-inner account-modal');
+    openModal(card);
+
+    const renderSavedMapsList = (hostEl) => {
+      const maps = getAccountSavedMaps();
+      if (!maps.length) {
+        hostEl.innerHTML = `<p class="empty" style="margin:8px 0;">No maps saved to your account yet. Open Map Editor and click <b>Save</b>!</p>`;
+        return;
+      }
+      hostEl.innerHTML = '';
+      for (const m of maps) {
+        const row = el('div', 'acct-saved-row');
+        const when = m.updatedAt ? new Date(m.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+        row.innerHTML = `
+          <div class="acct-saved-meta">
+            <strong>${esc(m.name)}</strong>
+            <span>${m.countryCount || 0} countries${when ? ` · Saved ${when}` : ''}</span>
+          </div>
+          <div class="acct-saved-acts">
+            <button type="button" class="btn btn-sm btn-primary" data-sm-edit>Edit</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-sm-dl>Download</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-sm-play>Play</button>
+            <button type="button" class="btn btn-sm btn-danger" data-sm-del>Delete</button>
+          </div>`;
+        $('[data-sm-edit]', row).addEventListener('click', () => {
+          try {
+            applyCustomMap(m.data);
+            S.customMapMeta.savedId = m.id;
+            closeModal();
+            openMapEditor(true);
+            toast(`Loaded "${m.name}" from account`, 'ok');
+          } catch (err) { toast(err.message, 'warn'); }
+        });
+        $('[data-sm-dl]', row).addEventListener('click', () => downloadMapPayload(m.data));
+        $('[data-sm-play]', row).addEventListener('click', () => {
+          closeModal();
+          launchCustomMapSingleplayer(m.data);
+        });
+        $('[data-sm-del]', row).addEventListener('click', () => {
+          deleteAccountSavedMap(m.id);
+          if (S.customMapMeta?.savedId === m.id) delete S.customMapMeta.savedId;
+          renderSavedMapsList(hostEl);
+          toast(`Deleted "${m.name}"`, 'warn');
+        });
+        hostEl.appendChild(row);
+      }
+    };
+
+    const renderBody = () => {
+      if (!currentAccount) {
+        card.innerHTML = `
+          <header class="modal-head">
+            <div><p class="eyebrow">Atlas of War Account</p><h3>${authMode === 'signin' ? 'Sign In' : 'Create Account'}</h3></div>
+            <button class="modal-x" data-close>×</button>
+          </header>
+          ${opts.reason ? `<p style="font-size:12px;color:var(--gold);margin-bottom:10px;">${esc(opts.reason)}</p>` : ''}
+          <div class="acct-tabs">
+            <button type="button" class="fe-tab${authMode === 'signin' ? ' active' : ''}" data-auth-mode="signin">Sign In</button>
+            <button type="button" class="fe-tab${authMode === 'signup' ? ' active' : ''}" data-auth-mode="signup">Create Account</button>
+          </div>
+          <form class="acct-form" id="acctAuthForm">
+            <label>Username (or Email)
+              <input id="acctUserIn" type="text" maxlength="48" placeholder="Commander…" required autocomplete="username" />
+            </label>
+            <label>Password
+              <input id="acctPassIn" type="password" maxlength="64" placeholder="At least 4 characters…" required autocomplete="${authMode === 'signin' ? 'current-password' : 'new-password'}" />
+            </label>
+            ${authMode === 'signup' ? `
+              <label>Bio (Optional)
+                <textarea id="acctBioIn" maxlength="240" placeholder="Write a short bio about your maps or playstyle…"></textarea>
+              </label>` : ''}
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:4px;">
+              <div>
+                ${opts.showDownloadFallback ? `<button type="button" class="btn btn-ghost" id="acctFallbackDl">Download File (.json)</button>` : ''}
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+                <button type="submit" class="btn btn-primary">${authMode === 'signin' ? 'Sign In' : 'Create Account'}</button>
+              </div>
+            </div>
+          </form>`;
+        card.querySelectorAll('[data-auth-mode]').forEach((b) => {
+          b.addEventListener('click', () => {
+            authMode = b.dataset.authMode;
+            renderBody();
+          });
+        });
+        $('#acctFallbackDl', card)?.addEventListener('click', () => {
+          closeModal();
+          exportEditorMapFile();
+        });
+        $('#acctAuthForm', card).addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            const username = $('#acctUserIn', card).value;
+            const password = $('#acctPassIn', card).value;
+            const bio = $('#acctBioIn', card)?.value || '';
+            const acct = authMode === 'signup'
+              ? await registerAccount({ username, password, bio })
+              : await loginAccount({ username, password });
+            draftPfp = acct.pfp || '';
+            toast(`Signed in as ${acct.username}`, 'ok');
+            if (typeof opts.onAfterLogin === 'function') {
+              closeModal();
+              opts.onAfterLogin(acct);
+              return;
+            }
+            tab = opts.initialTab || 'profile';
+            renderBody();
+          } catch (err) {
+            toast(err.message || 'Authentication failed', 'warn');
+          }
+        });
+        return;
+      }
+
+      card.innerHTML = `
+        <header class="modal-head">
+          <div><p class="eyebrow">Account</p><h3>${esc(currentAccount.username)}</h3></div>
+          <button class="modal-x" data-close>×</button>
+        </header>
+        <div class="acct-tabs">
+          <button type="button" class="fe-tab${tab === 'profile' ? ' active' : ''}" data-acct-tab="profile">Profile (PFP &amp; Bio)</button>
+          <button type="button" class="fe-tab${tab === 'maps' ? ' active' : ''}" data-acct-tab="maps">Saved Maps (${getAccountSavedMaps().length})</button>
+        </div>
+        <div id="acctTabBody"></div>`;
+
+      card.querySelectorAll('[data-acct-tab]').forEach((b) => {
+        b.addEventListener('click', () => {
+          tab = b.dataset.acctTab;
+          renderBody();
+        });
+      });
+
+      const bodyEl = $('#acctTabBody', card);
+      if (tab === 'maps') {
+        const listWrap = el('div', 'acct-saved-list');
+        renderSavedMapsList(listWrap);
+        bodyEl.appendChild(listWrap);
+        const foot = el('div', '');
+        foot.style.cssText = 'display:flex;justify-content:space-between;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);';
+        foot.innerHTML = `
+          <button type="button" class="btn btn-sm btn-ghost" id="acctSaveCurrentNow">Save Current Map Here</button>
+          <button type="button" class="btn btn-ghost" data-close>Close</button>`;
+        bodyEl.appendChild(foot);
+        $('#acctSaveCurrentNow', foot).addEventListener('click', () => {
+          saveEditorMapToAccount(false);
+          renderSavedMapsList(listWrap);
+        });
+        return;
+      }
+
+      bodyEl.innerHTML = `
+        <div class="acct-profile-head">
+          <div class="acct-avatar-lg" id="acctPfpPreview">${avatarInnerHtml({ ...currentAccount, pfp: draftPfp })}</div>
+          <div class="acct-pfp-controls">
+            <div class="acct-pfp-actions">
+              <label class="btn btn-sm btn-primary" style="cursor:pointer;">
+                Upload PFP
+                <input id="acctPfpInput" type="file" accept="image/*" hidden />
+              </label>
+              <button type="button" class="btn btn-sm btn-ghost" id="acctClearPfpBtn">Remove PFP</button>
+            </div>
+            <div class="acct-pfp-presets">
+              ${PFP_PRESETS.map((p, idx) => `<button type="button" class="acct-pfp-preset" data-pfp-preset="${idx}" title="${esc(p.label)}"><img src="${p.url}" alt="" /></button>`).join('')}
+            </div>
+          </div>
+        </div>
+        <form class="acct-form" id="acctProfileForm">
+          <label>Username
+            <input id="acctProfName" type="text" maxlength="32" value="${esc(currentAccount.username)}" required />
+          </label>
+          <label>Bio
+            <textarea id="acctProfBio" maxlength="240" placeholder="Tell others about yourself or the worlds you build…">${esc(currentAccount.bio || '')}</textarea>
+          </label>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;">
+            <button type="button" class="btn btn-sm btn-danger" id="acctSignOutBtn">Sign Out</button>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn btn-ghost" data-close>Close</button>
+              <button type="submit" class="btn btn-primary">Save Profile</button>
+            </div>
+          </div>
+        </form>`;
+
+      const syncPfpPreview = () => {
+        const prev = $('#acctPfpPreview', bodyEl);
+        if (prev) prev.innerHTML = avatarInnerHtml({ username: $('#acctProfName', bodyEl)?.value || currentAccount.username, pfp: draftPfp });
+      };
+      $('#acctPfpInput', bodyEl).addEventListener('change', (e) => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        processPfpUpload(f, (dataUrl) => {
+          draftPfp = dataUrl;
+          syncPfpPreview();
+        });
+      });
+      $('#acctClearPfpBtn', bodyEl).addEventListener('click', () => {
+        draftPfp = '';
+        syncPfpPreview();
+      });
+      bodyEl.querySelectorAll('[data-pfp-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = PFP_PRESETS[Number(btn.dataset.pfpPreset)];
+          if (item) {
+            draftPfp = item.url;
+            syncPfpPreview();
+          }
+        });
+      });
+      $('#acctSignOutBtn', bodyEl).addEventListener('click', () => {
+        setActiveAccount(null);
+        toast('Signed out', 'ok');
+        closeModal();
+      });
+      $('#acctProfileForm', bodyEl).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await updateAccountProfile({
+            username: $('#acctProfName', bodyEl).value,
+            bio: $('#acctProfBio', bodyEl).value,
+            pfp: draftPfp,
+          });
+          toast('Profile updated!', 'ok');
+          renderBody();
+        } catch (err) {
+          toast(err.message || 'Could not update profile', 'warn');
+        }
+      });
+    };
+
+    renderBody();
+  }
+
+  function openSavedMapsModal() {
+    if (!currentAccount) {
+      openAccountModal({
+        initialTab: 'maps',
+        reason: 'Sign in or create an account to view and manage your saved maps.',
+      });
+      return;
+    }
+    openAccountModal({ initialTab: 'maps' });
+  }
+
+  function downloadMapPayload(payload) {
+    const slug = String(payload.name || 'custom-map').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-map';
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `atlas-of-war-${slug}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Downloaded ${a.download}`, 'ok');
+  }
+
+  async function saveEditorMapToAccount(closeAfterPrompt = false) {
+    if (!currentAccount) {
+      openAccountModal({
+        authMode: 'signup',
+        reason: 'Sign in or create an account to save this map to your account.',
+        showDownloadFallback: true,
+        onAfterLogin: () => saveEditorMapToAccount(closeAfterPrompt),
+      });
+      return null;
+    }
+    const payload = serializeCurrentMap(null, currentAccount.username);
+    payload.authorProfile = {
+      id: currentAccount.id,
+      username: currentAccount.username,
+      pfp: currentAccount.pfp || '',
+      bio: currentAccount.bio || '',
+    };
+    const countryCount = payload.nations.filter((n) => payload.provinces.some((p) => p.cid === n.id)).length;
+    const nowIso = new Date().toISOString();
+    const existingById = S.customMapMeta?.savedId
+      ? getAccountSavedMaps().find((m) => m.id === S.customMapMeta.savedId)
+      : null;
+    const savedId = existingById ? existingById.id : `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const record = {
+      id: savedId,
+      ownerId: currentAccount.id,
+      name: payload.name,
+      author: currentAccount.username,
+      countryCount,
+      createdAt: existingById?.createdAt || nowIso,
+      updatedAt: nowIso,
+      data: payload,
+    };
+    saveMapRecordForAccount(record);
+    S.customMapMeta = {
+      ...(S.customMapMeta || {}),
+      name: payload.name,
+      author: currentAccount.username,
+      savedId,
+    };
+    if ($('#edAuthorName') && (!$('#edAuthorName').value || $('#edAuthorName').value === 'Player')) {
+      $('#edAuthorName').value = currentAccount.username;
+    }
+    if (supabase) {
+      try {
+        await supabase.from('user_maps').upsert({
+          id: savedId,
+          user_id: currentAccount.id,
+          name: payload.name,
+          author: currentAccount.username,
+          country_count: countryCount,
+          data: payload,
+          updated_at: nowIso,
+        });
+      } catch {
+        // local account storage already saved cleanly
+      }
+    }
+    toast(`Saved "${payload.name}" to ${currentAccount.username}'s account`, 'ok');
+    return record;
+  }
 
   function colorToHex(col) {
     if (!col) return '#6f9f8c';
@@ -7925,7 +8567,14 @@ create policy "Public insert community_maps" on public.community_maps for insert
     document.body.classList.remove('menu-open', 'setup-open');
     document.body.classList.add('editor-open');
     if ($('#edMapName')) $('#edMapName').value = S.customMapMeta?.name || 'Custom World';
-    if ($('#edAuthorName')) $('#edAuthorName').value = S.customMapMeta?.author || 'Player';
+    if ($('#edAuthorName')) {
+      const defAuth = (S.customMapMeta?.author && S.customMapMeta.author !== 'Player')
+        ? S.customMapMeta.author
+        : (currentAccount?.username || S.customMapMeta?.author || 'Player');
+      $('#edAuthorName').value = defAuth;
+      S.customMapMeta.author = defAuth;
+    }
+    renderAccountChrome();
     setEditorPaintLock(false);
     $('#flagFallback').hidden = false;
     $('#flagFallback').textContent = 'ME';
@@ -8262,6 +8911,11 @@ create policy "Public insert community_maps" on public.community_maps for insert
     const brushDot = S.editorBrushCid === '__unclaim__' ? '#1b2c2e' : (brushN ? brushN.color : 'transparent');
 
     headBlock.innerHTML = `
+      <div class="ed-quick-save-bar">
+        <button type="button" class="btn btn-sm btn-primary" id="edRailSaveBtn" title="Save map to your account">Save</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="edRailDlBtn" title="Download map as JSON">Download</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="edRailMyMapsBtn" title="Open saved maps">My Maps</button>
+      </div>
       <div class="ed-panel-head">
         <p class="eyebrow">Country Search</p>
         <button type="button" class="btn btn-mini btn-primary" id="edAddCountryBtn">+ Add Country</button>
@@ -8333,6 +8987,9 @@ create policy "Public insert community_maps" on public.community_maps for insert
       S.editorSearch = e.target.value;
       fillList(S.editorSearch);
     });
+    $('#edRailSaveBtn', headBlock)?.addEventListener('click', () => saveEditorMapToAccount());
+    $('#edRailDlBtn', headBlock)?.addEventListener('click', exportEditorMapFile);
+    $('#edRailMyMapsBtn', headBlock)?.addEventListener('click', openSavedMapsModal);
     $('#edAddCountryBtn', headBlock).addEventListener('click', editorAddCountry);
     $('#edUnclaimBrush', headBlock).addEventListener('click', () => {
       S.editorBrushCid = S.editorBrushCid === '__unclaim__' ? null : '__unclaim__';
@@ -8425,6 +9082,14 @@ create policy "Public insert community_maps" on public.community_maps for insert
 
   async function publishEditorMap() {
     const payload = serializeCurrentMap();
+    if (currentAccount) {
+      payload.authorProfile = {
+        id: currentAccount.id,
+        username: currentAccount.username,
+        pfp: currentAccount.pfp || '',
+        bio: currentAccount.bio || '',
+      };
+    }
     const countryCount = payload.nations.filter((n) => payload.provinces.some((p) => p.cid === n.id)).length;
     const localRecord = {
       id: `local_${Date.now()}`,
@@ -8465,17 +9130,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
 
   function exportEditorMapFile() {
     const payload = serializeCurrentMap();
-    const slug = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-map';
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `atlas-of-war-${slug}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`Saved ${a.download}`, 'ok');
+    downloadMapPayload(payload);
   }
 
   function launchCustomMapSingleplayer(mapData) {
@@ -8555,23 +9210,33 @@ create policy "Public insert community_maps" on public.community_maps for insert
     for (const m of rows) {
       const row = el('div', 'comm-map-row');
       const when = m.createdAt ? new Date(m.createdAt).toLocaleDateString() : '';
+      const ap = m.data?.authorProfile || { username: m.author, pfp: '', bio: '' };
       const meta = el('div', 'comm-map-meta');
       meta.innerHTML = `
         <strong>${esc(m.name)}</strong>
-        <span>By ${esc(m.author)} · ${m.countryCount || m.data?.nations?.length || 0} countries · ${esc(m.source)}${when ? ` · ${when}` : ''}</span>`;
+        <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px;">
+          <button type="button" class="comm-author-btn" data-view-author>
+            <span class="acct-avatar-sm">${avatarInnerHtml(ap, m.author)}</span>
+            <span>${esc(m.author)}</span>
+          </button>
+          <span>${m.countryCount || m.data?.nations?.length || 0} countries · ${esc(m.source)}${when ? ` · ${when}` : ''}</span>
+        </span>`;
+      $('[data-view-author]', meta)?.addEventListener('click', () => openAuthorProfileModal(ap));
       const acts = el('div', 'comm-map-actions');
       const spBtn = el('button', 'btn btn-sm btn-primary', 'Singleplayer');
       const mpBtn = el('button', 'btn btn-sm btn-ghost', 'Multiplayer');
+      const dlBtn = el('button', 'btn btn-sm btn-ghost', 'Download');
       const edBtn = el('button', 'btn btn-sm btn-ghost', 'Edit');
       spBtn.addEventListener('click', () => launchCustomMapSingleplayer(m.data));
       mpBtn.addEventListener('click', () => launchCustomMapMultiplayer(m.data));
+      dlBtn.addEventListener('click', () => downloadMapPayload(m.data));
       edBtn.addEventListener('click', () => {
         try {
           applyCustomMap(m.data);
           openMapEditor(true);
         } catch (err) { toast(err.message, 'warn'); }
       });
-      acts.append(spBtn, mpBtn, edBtn);
+      acts.append(spBtn, mpBtn, dlBtn, edBtn);
       row.append(meta, acts);
       list.appendChild(row);
     }
@@ -8670,10 +9335,15 @@ create policy "Public insert community_maps" on public.community_maps for insert
       e.target.value = '';
     });
 
-    // Editor HUD handlers
+    // Account & Editor HUD handlers
+    loadAccountSession();
+    $('#edAccountBtn')?.addEventListener('click', () => openAccountModal());
+    $('#commAccountBtn')?.addEventListener('click', () => openAccountModal());
     $('#edMapName')?.addEventListener('input', (e) => { S.customMapMeta.name = e.target.value; });
     $('#edAuthorName')?.addEventListener('input', (e) => { S.customMapMeta.author = e.target.value; });
     $('#edPaintLockBtn')?.addEventListener('click', () => setEditorPaintLock(!S.editorPaintLock));
+    $('#edSaveBtn')?.addEventListener('click', () => saveEditorMapToAccount());
+    $('#edMyMapsBtn')?.addEventListener('click', openSavedMapsModal);
     $('#edImportBtn')?.addEventListener('click', () => $('#edFileInput')?.click());
     $('#edFileInput')?.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
@@ -8739,7 +9409,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
     $('#btnCreateRoom').addEventListener('click', async () => {
       if (!supabase) { alert('Supabase client not loaded'); return; }
       try {
-        const created = await mpRequest("create", { name: "Player" });
+        const created = await mpRequest("create", { name: currentAccount?.username || "Player" });
         mpSessionToken = created.token; mpRoomId = created.roomId;
         S.roomCode = created.code; S.multiplayer = true;
         $('#roomCode').textContent = created.code; $('#roomInfo').hidden = false;
@@ -8753,7 +9423,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       const code = prompt('Enter room code:');
       if (!code) return;
       try {
-        const joined = await mpRequest("join", { code: code.toUpperCase(), name: "Player" });
+        const joined = await mpRequest("join", { code: code.toUpperCase(), name: currentAccount?.username || "Player" });
         mpSessionToken = joined.token; mpRoomId = joined.roomId;
         S.roomCode = joined.code; S.multiplayer = true;
         $('#roomCode').textContent = joined.code; $('#roomInfo').hidden = false;
@@ -8885,6 +9555,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         openMapEditor, exitMapEditor, editorAddCountry, editorDeleteCountry, editorPaintProvince,
         openFlagEditor, serializeCurrentMap, applyCustomMap, resetToDefaultWorld,
         openCommunityMenu, fetchCommunityMaps, publishEditorMap,
+        openAccountModal, openSavedMapsModal, saveEditorMapToAccount, exportEditorMapFile,
       };
     }
   }
