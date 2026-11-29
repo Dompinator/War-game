@@ -379,6 +379,7 @@
           baseEl: existing ? existing.baseEl : null,
           customFlags: mn.customFlags ? { ...mn.customFlags } : (existing?.customFlags || undefined),
           customColors: mn.customColors ? { ...mn.customColors } : (existing?.customColors || undefined),
+          customNames: mn.customNames ? { ...mn.customNames } : (existing?.customNames || undefined),
         };
         S.nations.set(id, merged);
         if (merged.baseEl) {
@@ -559,6 +560,7 @@
             capital: n.capital,
             ...(n.customFlags ? { customFlags: n.customFlags } : {}),
             ...(n.customColors ? { customColors: n.customColors } : {}),
+            ...(n.customNames ? { customNames: n.customNames } : {}),
           })),
         provinces: S.provs.map((p) => ({
           pid: p.pid,
@@ -638,6 +640,9 @@
 
   function nationNameForIdeo(n, ideo) {
     if (!n) return '';
+    if (n.customNames && n.customNames[ideo] && String(n.customNames[ideo]).trim()) {
+      return String(n.customNames[ideo]).trim();
+    }
     const base = n.baseName || n.name;
     if (!ideo || ideo === n.ideoStart) return base;
     const h = hashStr(`${n.id}:${ideo}`);
@@ -7105,6 +7110,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       ...(n.customFlags && Object.keys(n.customFlags).length ? { customFlags: { ...n.customFlags } } : {}),
       ...(n.customFlagSpecs && Object.keys(n.customFlagSpecs).length ? { customFlagSpecs: JSON.parse(JSON.stringify(n.customFlagSpecs)) } : {}),
       ...(n.customColors && Object.keys(n.customColors).length ? { customColors: { ...n.customColors } } : {}),
+      ...(n.customNames && Object.keys(n.customNames).length ? { customNames: { ...n.customNames } } : {}),
     }));
     const provinces = S.provs.map((p) => ({
       pid: p.pid,
@@ -7140,11 +7146,13 @@ create policy "Public insert community_maps" on public.community_maps for insert
         ? JSON.parse(JSON.stringify(item.customFlagSpecs))
         : undefined;
       const customColors = item.customColors && typeof item.customColors === 'object' ? { ...item.customColors } : undefined;
+      const customNames = item.customNames && typeof item.customNames === 'object' ? { ...item.customNames } : undefined;
       const resolvedCol = (customColors && customColors[startIdeo]) || String(item.color || '#6f9f8c');
+      const resolvedName = (customNames && customNames[startIdeo] && String(customNames[startIdeo]).trim()) || String(item.name || id);
       S.nations.set(id, {
         id,
-        name: String(item.name || id),
-        baseName: String(item.baseName || item.name || id),
+        name: resolvedName,
+        baseName: String(item.baseName || resolvedName),
         cca2: item.cca2 ? String(item.cca2) : '',
         color: resolvedCol,
         baseColor: String(item.baseColor || resolvedCol),
@@ -7156,6 +7164,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         ...(customFlags ? { customFlags } : {}),
         ...(customFlagSpecs ? { customFlagSpecs } : {}),
         ...(customColors ? { customColors } : {}),
+        ...(customNames ? { customNames } : {}),
       });
     }
     const provById = new Map(raw.provinces.map((rp) => [String(rp.pid), rp]));
@@ -7985,6 +7994,13 @@ create policy "Public insert community_maps" on public.community_maps for insert
       nationalist: colorToHex(ideologyColor(tempN, 'nationalist')),
       nonaligned: colorToHex(ideologyColor(tempN, 'nonaligned')),
     };
+    const tempNameN = { id, name, baseName: name, ideoStart: 'democratic' };
+    const customNames = {
+      democratic: name,
+      communist: nationNameForIdeo(tempNameN, 'communist'),
+      nationalist: nationNameForIdeo(tempNameN, 'nationalist'),
+      nonaligned: nationNameForIdeo(tempNameN, 'nonaligned'),
+    };
     const specs = {
       democratic: makeFlagTemplateSpec('democratic', color),
       communist: makeFlagTemplateSpec('soviet', '#9f1d18'),
@@ -8003,6 +8019,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       capital: `${name} City`,
       area: 10,
       customColors,
+      customNames,
       customFlagSpecs: specs,
       customFlags: {
         democratic: buildFlagLayersSvgDataUrl(specs.democratic),
@@ -8078,6 +8095,23 @@ create policy "Public insert community_maps" on public.community_maps for insert
             </select>
           </div>
           <div class="ed-field">
+            <label>Ideology Names (Per Ideology)</label>
+            <div class="ed-names-grid">
+              ${IDEO_ORDER.map((k) => {
+                const nm = nationNameForIdeo(n, k);
+                const isStart = k === n.ideoStart;
+                return `
+                  <div class="ed-ideo-name-card${isStart ? ' is-start' : ''}" data-ed-name-card="${k}">
+                    <div class="ed-ideo-color-head">
+                      <span>${IDEOLOGIES[k].label}</span>
+                      ${isStart ? '<em>Start</em>' : ''}
+                    </div>
+                    <input type="text" data-ed-ideo-name="${k}" value="${esc(nm)}" maxlength="56" />
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>
+          <div class="ed-field">
             <label>Map Colors (Per Ideology)</label>
             <div class="ed-colors-grid">
               ${IDEO_ORDER.map((k) => {
@@ -8126,13 +8160,42 @@ create policy "Public insert community_maps" on public.community_maps for insert
         toast(`Brush set to ${n.name}`, 'ok');
       });
       $('#edEditName', wrap).addEventListener('input', (e) => {
-        n.name = e.target.value || 'Unnamed Nation';
-        n.baseName = n.name;
+        const val = e.target.value || 'Unnamed Nation';
+        n.name = val;
+        n.baseName = val;
+        if (n.customNames) n.customNames[n.ideoStart] = val;
+        for (const k of IDEO_ORDER) {
+          const inp = wrap.querySelector(`[data-ed-ideo-name="${k}"]`);
+          if (!inp) continue;
+          if (k === n.ideoStart) inp.value = val;
+          else if (!n.customNames || !n.customNames[k]) inp.value = nationNameForIdeo(n, k);
+        }
         S.customMapActive = true;
       });
       $('#edEditCap', wrap).addEventListener('input', (e) => {
         n.capital = e.target.value;
         S.customMapActive = true;
+      });
+      wrap.querySelectorAll('[data-ed-ideo-name]').forEach((inp) => {
+        const k = inp.dataset.edIdeoName;
+        inp.addEventListener('input', (e) => {
+          const val = e.target.value;
+          if (!n.customNames) {
+            n.customNames = {};
+            for (const key of IDEO_ORDER) n.customNames[key] = nationNameForIdeo(n, key);
+          }
+          n.customNames[k] = val;
+          if (k === n.ideoStart) {
+            const resolved = val.trim() || 'Unnamed Nation';
+            n.name = resolved;
+            n.baseName = resolved;
+            const mainNameIn = $('#edEditName', wrap);
+            if (mainNameIn && document.activeElement !== mainNameIn) mainNameIn.value = val;
+          } else if (k === (n.ideo || n.ideoStart)) {
+            n.name = val.trim() || nationNameForIdeo(n, k);
+          }
+          S.customMapActive = true;
+        });
       });
       const applyIdeoColor = (ideoKey, val) => {
         if (!n.customColors) {
@@ -8169,8 +8232,14 @@ create policy "Public insert community_maps" on public.community_maps for insert
           n.customColors = {};
           for (const k of IDEO_ORDER) n.customColors[k] = colorToHex(ideologyColor(n, k));
         }
+        if (!n.customNames) {
+          n.customNames = {};
+          for (const k of IDEO_ORDER) n.customNames[k] = nationNameForIdeo(n, k);
+        }
         n.ideoStart = nextIdeo;
         n.ideo = nextIdeo;
+        n.name = n.customNames[nextIdeo] || nationNameForIdeo(n, nextIdeo);
+        n.baseName = n.name;
         n.color = n.customColors[nextIdeo] || ideologyColor(n, nextIdeo);
         n.baseColor = n.color;
         S.customMapActive = true;
