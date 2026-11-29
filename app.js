@@ -378,6 +378,7 @@
           area: existing ? existing.area : 10,
           baseEl: existing ? existing.baseEl : null,
           customFlags: mn.customFlags ? { ...mn.customFlags } : (existing?.customFlags || undefined),
+          customColors: mn.customColors ? { ...mn.customColors } : (existing?.customColors || undefined),
         };
         S.nations.set(id, merged);
         if (merged.baseEl) {
@@ -557,6 +558,7 @@
             ideo: n.ideo,
             capital: n.capital,
             ...(n.customFlags ? { customFlags: n.customFlags } : {}),
+            ...(n.customColors ? { customColors: n.customColors } : {}),
           })),
         provinces: S.provs.map((p) => ({
           pid: p.pid,
@@ -814,12 +816,25 @@
     ctx.shadowBlur = 3;
 
     if (ideo === 'communist') {
-      drawStar(ctx, ex, ey, 5, 8.2, 3.6);
+      const s = 0.78;
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.scale(s, s);
+      const hsPaths = [
+        'M -4.2 5.2 C 3.8 8.2 10.2 1.8 7.5 -5.8 C 5.8 -10.2 0.2 -11.5 -3.6 -8.8 C 0.8 -9.4 4.8 -6.6 5.4 -2.2 C 6.1 2.6 2.1 5.6 -2.6 4.0 Z',
+        'M -2.5 3.6 L -7.6 8.7 A 1.35 1.35 0 1 1 -9.5 6.8 L -4.4 1.7 Z',
+        'M -5.8 -6.0 L 8.8 8.6 L 7.1 10.3 L -7.5 -4.3 Z',
+        'M -9.8 -2.8 L -4.2 -8.4 L -1.2 -5.4 L -4.6 -2.0 L -7.4 -0.4 Z',
+      ];
       ctx.fillStyle = '#f5cf5b';
-      ctx.fill();
-      ctx.lineWidth = 1.1;
       ctx.strokeStyle = '#7a1210';
-      ctx.stroke();
+      ctx.lineWidth = 1.25;
+      for (const d of hsPaths) {
+        const p2 = new Path2D(d);
+        ctx.stroke(p2);
+        ctx.fill(p2);
+      }
+      ctx.restore();
     } else if (ideo === 'nationalist') {
       ctx.beginPath();
       ctx.moveTo(ex, ey - 8.5);
@@ -916,12 +931,28 @@
     return ideo === n.ideoStart ? (n.cca2 ? flagUrl(n.cca2, w) : fallbackIdeoSvg(n, ideo)) : countryIdeoFlag(n, ideo);
   };
 
+  function extractHue(col, fallback = 200) {
+    const m = /^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\)$/i.exec(col || '');
+    if (m) return +m[1];
+    const hx = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(String(col || '').trim());
+    if (!hx) return fallback;
+    const r = parseInt(hx[1], 16) / 255;
+    const g = parseInt(hx[2], 16) / 255;
+    const b = parseInt(hx[3], 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    if (d === 0) return fallback;
+    let h = max === r ? ((g - b) / d + (g < b ? 6 : 0)) : max === g ? ((b - r) / d + 2) : ((r - g) / d + 4);
+    return Math.round(h * 60);
+  }
+
   /** each ideology recolours the country into its own palette, keeping a little of the original hue */
   function ideologyColor(n, ideo) {
+    if (n?.customColors && n.customColors[ideo]) return n.customColors[ideo];
     if (ideo === n.ideoStart) return n.baseColor;
     const I = IDEOLOGIES[ideo] || IDEOLOGIES.nonaligned;
-    const m = /^hsl\(\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%\s*\)$/i.exec(n.baseColor || '');
-    const baseHue = m ? +m[1] : 200;
+    const baseHue = extractHue(n.baseColor, 200);
     const hue = Math.round((I.hue * 0.88 + baseHue * 0.12 + 360) % 360);
     return `hsl(${hue} ${I.sat}% ${I.light}%)`;
   }
@@ -7072,6 +7103,8 @@ create policy "Public insert community_maps" on public.community_maps for insert
       capital: n.capital || '',
       area: n.area || 10,
       ...(n.customFlags && Object.keys(n.customFlags).length ? { customFlags: { ...n.customFlags } } : {}),
+      ...(n.customFlagSpecs && Object.keys(n.customFlagSpecs).length ? { customFlagSpecs: JSON.parse(JSON.stringify(n.customFlagSpecs)) } : {}),
+      ...(n.customColors && Object.keys(n.customColors).length ? { customColors: { ...n.customColors } } : {}),
     }));
     const provinces = S.provs.map((p) => ({
       pid: p.pid,
@@ -7103,19 +7136,26 @@ create policy "Public insert community_maps" on public.community_maps for insert
       const baseEl = oldBase.get(id) || baseG?.querySelector(`path[data-cid="${id}"]`) || null;
       const startIdeo = IDEOLOGIES[item.ideoStart || item.ideo] ? (item.ideoStart || item.ideo) : 'nonaligned';
       const customFlags = item.customFlags && typeof item.customFlags === 'object' ? { ...item.customFlags } : undefined;
+      const customFlagSpecs = item.customFlagSpecs && typeof item.customFlagSpecs === 'object'
+        ? JSON.parse(JSON.stringify(item.customFlagSpecs))
+        : undefined;
+      const customColors = item.customColors && typeof item.customColors === 'object' ? { ...item.customColors } : undefined;
+      const resolvedCol = (customColors && customColors[startIdeo]) || String(item.color || '#6f9f8c');
       S.nations.set(id, {
         id,
         name: String(item.name || id),
         baseName: String(item.baseName || item.name || id),
         cca2: item.cca2 ? String(item.cca2) : '',
-        color: String(item.color || '#6f9f8c'),
-        baseColor: String(item.baseColor || item.color || '#6f9f8c'),
+        color: resolvedCol,
+        baseColor: String(item.baseColor || resolvedCol),
         ideoStart: startIdeo,
         ideo: startIdeo,
         capital: item.capital ? String(item.capital) : '',
         area: Number(item.area) || 10,
         baseEl,
         ...(customFlags ? { customFlags } : {}),
+        ...(customFlagSpecs ? { customFlagSpecs } : {}),
+        ...(customColors ? { customColors } : {}),
       });
     }
     const provById = new Map(raw.provinces.map((rp) => [String(rp.pid), rp]));
@@ -7153,8 +7193,31 @@ create policy "Public insert community_maps" on public.community_maps for insert
     paint();
   }
 
-  /* ---------------- Flag Editor ---------------- */
-  const FLAG_LAYOUTS = [
+  /* ---------------- Interactive Shape Flag Editor ---------------- */
+  const FLAG_W = 120;
+  const FLAG_H = 80;
+  let flagLayerSeq = 1;
+  const newFlagLayerId = () => `fl_${flagLayerSeq++}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const FLAG_SHAPE_DEFS = [
+    { type: 'rect', label: 'Rectangle', twoDim: true, defW: 40, defH: 26, icon: '<rect x="3" y="5" width="18" height="14" rx="1"/>' },
+    { type: 'circle', label: 'Circle', twoDim: false, defW: 26, defH: 26, icon: '<circle cx="12" cy="12" r="8"/>' },
+    { type: 'ring', label: 'Ring', twoDim: false, defW: 28, defH: 28, icon: '<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2.8"/>' },
+    { type: 'triangle', label: 'Triangle', twoDim: true, defW: 32, defH: 28, icon: '<polygon points="12,4 21,20 3,20"/>' },
+    { type: 'star', label: '5-Star', twoDim: false, defW: 24, defH: 24, icon: '<polygon points="12,3 14.7,9 21,9.5 16.2,13.8 17.6,20 12,16.7 6.4,20 7.8,13.8 3,9.5 9.3,9"/>' },
+    { type: 'diamond', label: 'Diamond', twoDim: true, defW: 26, defH: 30, icon: '<polygon points="12,3 20,12 12,21 4,12"/>' },
+    { type: 'cross', label: 'Cross', twoDim: true, defW: 32, defH: 32, icon: '<path d="M9,3 h6 v6 h6 v6 h-6 v6 h-6 v-6 h-6 v-6 h6 z"/>' },
+    { type: 'stripe-diag', label: 'Diag Band', twoDim: true, defW: 130, defH: 14, icon: '<polygon points="3,19 8,19 21,5 16,5"/>' },
+    { type: 'shield', label: 'Shield', twoDim: true, defW: 24, defH: 28, icon: '<path d="M5,4 h14 v7 c0,6 -7,9 -7,9 s-7,-3 -7,-9 z"/>' },
+    { type: 'crescent', label: 'Crescent', twoDim: false, defW: 26, defH: 26, icon: '<path d="M14.2,4.4 A8,8 0 1,0 14.2,19.6 A6.8,6.8 0 1,1 14.2,4.4 Z"/>' },
+    { type: 'hammer-sickle', label: 'Hammer & Sickle', twoDim: false, defW: 26, defH: 26, icon: '<g transform="translate(12 12) scale(0.82)"><path d="M -4.2 5.2 C 3.8 8.2 10.2 1.8 7.5 -5.8 C 5.8 -10.2 0.2 -11.5 -3.6 -8.8 C 0.8 -9.4 4.8 -6.6 5.4 -2.2 C 6.1 2.6 2.1 5.6 -2.6 4.0 Z"/><path d="M -2.5 3.6 L -7.6 8.7 A 1.35 1.35 0 1 1 -9.5 6.8 L -4.4 1.7 Z"/><path d="M -5.8 -6.0 L 8.8 8.6 L 7.1 10.3 L -7.5 -4.3 Z"/><path d="M -9.8 -2.8 L -4.2 -8.4 L -1.2 -5.4 L -4.6 -2.0 L -7.4 -0.4 Z"/></g>' },
+    { type: 'eagle', label: 'Eagle Crest', twoDim: true, defW: 30, defH: 24, icon: '<path d="M12,4 l3,4 7,-2 -4,6 4,5 -7,-2 -3,5 -3,-5 -7,2 4,-5 -4,-6 7,2 z"/>' },
+  ];
+  const FLAG_SHAPE_BY_TYPE = Object.fromEntries(FLAG_SHAPE_DEFS.map((d) => [d.type, d]));
+
+  const FLAG_TEMPLATES = [
+    { id: 'blank', label: 'Blank Field' },
+    { id: 'soviet', label: 'Soviet Communist (Hammer & Sickle)' },
     { id: 'h-tricolor', label: 'Horizontal Tricolor' },
     { id: 'v-tricolor', label: 'Vertical Tricolor' },
     { id: 'h-bicolor', label: 'Horizontal Bicolor' },
@@ -7162,167 +7225,300 @@ create policy "Public insert community_maps" on public.community_maps for insert
     { id: 'nordic', label: 'Nordic Cross' },
     { id: 'cross', label: 'Centered Cross' },
     { id: 'saltire', label: 'Saltire (Diagonal X)' },
-    { id: 'canton', label: 'Canton & Stripes' },
     { id: 'chevron', label: 'Hoist Triangle' },
-    { id: 'diagonal', label: 'Diagonal Sash' },
-    { id: 'solid', label: 'Solid Field' },
+    { id: 'canton', label: 'Canton & Stripes' },
+    { id: 'democratic', label: 'Democratic Crest' },
+    { id: 'nationalist', label: 'Nationalist Cross' },
+    { id: 'nonaligned', label: 'Non-aligned Crest' },
   ];
-  const FLAG_EMBLEMS = [
-    { id: 'none', label: 'None' },
-    { id: 'star', label: '5-Point Star' },
-    { id: 'circle', label: 'Sun / Disc' },
-    { id: 'ringstar', label: 'Ring & Star' },
-    { id: 'diamond', label: 'Diamond Crest' },
-    { id: 'shield', label: 'State Shield' },
-    { id: 'crescent', label: 'Crescent & Star' },
-    { id: 'eagle', label: 'Winged Emblem' },
-  ];
-  const IDEO_FLAG_PRESETS = {
-    democratic: { layout: 'h-tricolor', c1: '#1d4e89', c2: '#f4f7fb', c3: '#2a6f97', emblem: 'ringstar', ec: '#f4f7fb', pos: 'center' },
-    communist: { layout: 'solid', c1: '#9f1d18', c2: '#d8a648', c3: '#74110e', emblem: 'star', ec: '#f5cf5b', pos: 'canton' },
-    nationalist: { layout: 'cross', c1: '#1a1d22', c2: '#d8a648', c3: '#7c2019', emblem: 'diamond', ec: '#f4e4b8', pos: 'center' },
-    nonaligned: { layout: 'v-bicolor', c1: '#235946', c2: '#ece5d5', c3: '#d8a648', emblem: 'circle', ec: '#d8a648', pos: 'center' },
-  };
 
-  function buildFlagSvgDataUrl(spec) {
-    const W = 120, H = 80;
-    const { layout, c1, c2, c3, emblem, ec, pos } = spec;
-    let bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>`;
-    if (layout === 'h-tricolor') {
-      bg = `<rect width="${W}" height="${(H / 3).toFixed(1)}" y="0" fill="${esc(c1)}"/>
-        <rect width="${W}" height="${(H / 3).toFixed(1)}" y="${(H / 3).toFixed(1)}" fill="${esc(c2)}"/>
-        <rect width="${W}" height="${(H / 3 + 0.5).toFixed(1)}" y="${((H * 2) / 3).toFixed(1)}" fill="${esc(c3)}"/>`;
-    } else if (layout === 'v-tricolor') {
-      bg = `<rect width="${(W / 3).toFixed(1)}" height="${H}" x="0" fill="${esc(c1)}"/>
-        <rect width="${(W / 3).toFixed(1)}" height="${H}" x="${(W / 3).toFixed(1)}" fill="${esc(c2)}"/>
-        <rect width="${(W / 3 + 0.5).toFixed(1)}" height="${H}" x="${((W * 2) / 3).toFixed(1)}" fill="${esc(c3)}"/>`;
-    } else if (layout === 'h-bicolor') {
-      bg = `<rect width="${W}" height="40" y="0" fill="${esc(c1)}"/><rect width="${W}" height="40" y="40" fill="${esc(c2)}"/>`;
-    } else if (layout === 'v-bicolor') {
-      bg = `<rect width="60" height="${H}" x="0" fill="${esc(c1)}"/><rect width="60" height="${H}" x="60" fill="${esc(c2)}"/>`;
-    } else if (layout === 'nordic') {
-      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
-        <rect x="33" y="0" width="18" height="${H}" fill="${esc(c3)}"/><rect x="0" y="31" width="${W}" height="18" fill="${esc(c3)}"/>
-        <rect x="36" y="0" width="12" height="${H}" fill="${esc(c2)}"/><rect x="0" y="34" width="${W}" height="12" fill="${esc(c2)}"/>`;
-    } else if (layout === 'cross') {
-      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
-        <rect x="51" y="0" width="18" height="${H}" fill="${esc(c3)}"/><rect x="0" y="31" width="${W}" height="18" fill="${esc(c3)}"/>
-        <rect x="54" y="0" width="12" height="${H}" fill="${esc(c2)}"/><rect x="0" y="34" width="${W}" height="12" fill="${esc(c2)}"/>`;
-    } else if (layout === 'saltire') {
-      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
-        <line x1="0" y1="0" x2="${W}" y2="${H}" stroke="${esc(c3)}" stroke-width="18"/>
-        <line x1="${W}" y1="0" x2="0" y2="${H}" stroke="${esc(c3)}" stroke-width="18"/>
-        <line x1="0" y1="0" x2="${W}" y2="${H}" stroke="${esc(c2)}" stroke-width="11"/>
-        <line x1="${W}" y1="0" x2="0" y2="${H}" stroke="${esc(c2)}" stroke-width="11"/>`;
-    } else if (layout === 'canton') {
-      let stripes = '';
-      for (let i = 0; i < 7; i++) {
-        stripes += `<rect x="0" y="${(i * (H / 7)).toFixed(2)}" width="${W}" height="${(H / 7 + 0.4).toFixed(2)}" fill="${i % 2 === 0 ? esc(c1) : esc(c2)}"/>`;
-      }
-      bg = `${stripes}<rect x="0" y="0" width="54" height="45.8" fill="${esc(c3)}"/>`;
-    } else if (layout === 'chevron') {
-      bg = `<rect width="${W}" height="40" y="0" fill="${esc(c1)}"/><rect width="${W}" height="40" y="40" fill="${esc(c2)}"/>
-        <polygon points="0,0 56,40 0,80" fill="${esc(c3)}"/>`;
-    } else if (layout === 'diagonal') {
-      bg = `<rect width="${W}" height="${H}" fill="${esc(c1)}"/>
-        <polygon points="0,80 120,0 120,80" fill="${esc(c2)}"/>
-        <line x1="0" y1="${H}" x2="${W}" y2="0" stroke="${esc(c3)}" stroke-width="18"/>`;
+  function flagStarPoints(ro, ri) {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const r = i % 2 === 0 ? ro : ri;
+      pts.push(`${(Math.cos(a) * r).toFixed(2)},${(Math.sin(a) * r).toFixed(2)}`);
     }
+    return pts.join(' ');
+  }
 
-    const ex = pos === 'canton' ? 27 : pos === 'hoist' ? 25 : 60;
-    const ey = pos === 'canton' ? 22 : 40;
-    const starPts = (cx, cy, ro, ri) => {
-      const pts = [];
-      for (let i = 0; i < 10; i++) {
-        const a = -Math.PI / 2 + (i * Math.PI) / 5;
-        const r = i % 2 === 0 ? ro : ri;
-        pts.push(`${(cx + Math.cos(a) * r).toFixed(1)},${(cy + Math.sin(a) * r).toFixed(1)}`);
+  function renderFlagShapeInner(layer) {
+    const w = Math.max(2, Number(layer.w) || 20);
+    const h = Math.max(2, Number(layer.h) || w);
+    const col = esc(layer.color || '#ffffff');
+    switch (layer.type) {
+      case 'rect':
+        return `<rect x="${(-w / 2).toFixed(2)}" y="${(-h / 2).toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${col}"/>`;
+      case 'circle':
+        return `<circle cx="0" cy="0" r="${(w / 2).toFixed(2)}" fill="${col}"/>`;
+      case 'ring': {
+        const sw = Math.max(1.4, w * 0.16);
+        const r = Math.max(1, w / 2 - sw / 2);
+        return `<circle cx="0" cy="0" r="${r.toFixed(2)}" fill="none" stroke="${col}" stroke-width="${sw.toFixed(2)}"/>`;
       }
-      return pts.join(' ');
-    };
-    let emb = '';
-    if (emblem === 'star') {
-      emb = `<polygon points="${starPts(ex, ey, 14, 5.8)}" fill="${esc(ec)}"/>`;
-    } else if (emblem === 'circle') {
-      emb = `<circle cx="${ex}" cy="${ey}" r="14" fill="${esc(ec)}"/>`;
-    } else if (emblem === 'ringstar') {
-      emb = `<circle cx="${ex}" cy="${ey}" r="14.5" fill="none" stroke="${esc(ec)}" stroke-width="2.8"/>
-        <polygon points="${starPts(ex, ey, 9.5, 4)}" fill="${esc(ec)}"/>`;
-    } else if (emblem === 'diamond') {
-      emb = `<polygon points="${ex},${ey - 15} ${ex + 13},${ey} ${ex},${ey + 15} ${ex - 13},${ey}" fill="${esc(ec)}"/>
-        <circle cx="${ex}" cy="${ey}" r="4.5" fill="${esc(c1)}"/>`;
-    } else if (emblem === 'shield') {
-      emb = `<path d="M${ex - 11},${ey - 12} h22 v11 c0,8 -11,13 -11,13 s-11,-5 -11,-13 z" fill="${esc(ec)}" stroke="${esc(c1)}" stroke-width="1.5"/>`;
-    } else if (emblem === 'crescent') {
-      emb = `<circle cx="${ex - 2}" cy="${ey}" r="13" fill="${esc(ec)}"/>
-        <circle cx="${ex + 2.8}" cy="${ey}" r="10.2" fill="${esc(c1)}"/>
-        <polygon points="${starPts(ex + 7.5, ey, 5.2, 2.1)}" fill="${esc(ec)}"/>`;
-    } else if (emblem === 'eagle') {
-      emb = `<path d="M${ex},${ey - 12} l4,6 12,-3 -7,9 6,7 -11,-3 -4,8 -4,-8 -11,3 6,-7 -7,-9 12,3 z" fill="${esc(ec)}"/>`;
+      case 'triangle':
+        return `<polygon points="0,${(-h / 2).toFixed(2)} ${(w / 2).toFixed(2)},${(h / 2).toFixed(2)} ${(-w / 2).toFixed(2)},${(h / 2).toFixed(2)}" fill="${col}"/>`;
+      case 'star':
+        return `<polygon points="${flagStarPoints(w / 2, w * 0.205)}" fill="${col}"/>`;
+      case 'diamond':
+        return `<polygon points="0,${(-h / 2).toFixed(2)} ${(w / 2).toFixed(2)},0 0,${(h / 2).toFixed(2)} ${(-w / 2).toFixed(2)},0" fill="${col}"/>`;
+      case 'cross': {
+        const bw = w * 0.3;
+        const bh = h * 0.3;
+        return `<path d="M${(-bw / 2).toFixed(2)},${(-h / 2).toFixed(2)} h${bw.toFixed(2)} v${((h - bh) / 2).toFixed(2)} h${((w - bw) / 2).toFixed(2)} v${bh.toFixed(2)} h${(-(w - bw) / 2).toFixed(2)} v${((h - bh) / 2).toFixed(2)} h${(-bw).toFixed(2)} v${(-(h - bh) / 2).toFixed(2)} h${(-(w - bw) / 2).toFixed(2)} v${(-bh).toFixed(2)} h${((w - bw) / 2).toFixed(2)} z" fill="${col}"/>`;
+      }
+      case 'stripe-diag':
+        return `<rect x="${(-w / 2).toFixed(2)}" y="${(-h / 2).toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${col}"/>`;
+      case 'shield':
+        return `<path d="M${(-w / 2).toFixed(2)},${(-h / 2).toFixed(2)} h${w.toFixed(2)} v${(h * 0.48).toFixed(2)} c0,${(h * 0.34).toFixed(2)} ${(-w / 2).toFixed(2)},${(h * 0.52).toFixed(2)} ${(-w / 2).toFixed(2)},${(h * 0.52).toFixed(2)} s${(-w / 2).toFixed(2)},${(-h * 0.18).toFixed(2)} ${(-w / 2).toFixed(2)},${(-h * 0.52).toFixed(2)} z" fill="${col}"/>`;
+      case 'crescent': {
+        const r = w / 2;
+        const x1 = (0.25 * r).toFixed(2);
+        const y1 = (0.968 * r).toFixed(2);
+        const ri = (0.98 * r).toFixed(2);
+        return `<path d="M${x1},${-y1} A${r.toFixed(2)},${r.toFixed(2)} 0 1,0 ${x1},${y1} A${ri},${ri} 0 1,1 ${x1},${-y1} Z" fill="${col}"/>`;
+      }
+      case 'hammer-sickle': {
+        const s = (w / 24).toFixed(4);
+        return `<g transform="scale(${s})" fill="${col}">
+          <path d="M -4.2 5.2 C 3.8 8.2 10.2 1.8 7.5 -5.8 C 5.8 -10.2 0.2 -11.5 -3.6 -8.8 C 0.8 -9.4 4.8 -6.6 5.4 -2.2 C 6.1 2.6 2.1 5.6 -2.6 4.0 Z"/>
+          <path d="M -2.5 3.6 L -7.6 8.7 A 1.35 1.35 0 1 1 -9.5 6.8 L -4.4 1.7 Z"/>
+          <path d="M -5.8 -6.0 L 8.8 8.6 L 7.1 10.3 L -7.5 -4.3 Z"/>
+          <path d="M -9.8 -2.8 L -4.2 -8.4 L -1.2 -5.4 L -4.6 -2.0 L -7.4 -0.4 Z"/>
+        </g>`;
+      }
+      case 'eagle': {
+        const sx = (w / 28).toFixed(4);
+        const sy = (h / 24).toFixed(4);
+        return `<g transform="scale(${sx} ${sy})" fill="${col}"><path d="M0,-12 L4,-6 L14,-9 L8,-1 L14,6 L4,3 L0,11 L-4,3 L-14,6 L-8,-1 L-14,-9 L-4,-6 Z"/></g>`;
+      }
+      default:
+        return '';
     }
+  }
 
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">${bg}${emb}</svg>`;
+  function renderFlagLayerSvg(layer, interactive = false) {
+    const x = Number(layer.x ?? 60).toFixed(2);
+    const y = Number(layer.y ?? 40).toFixed(2);
+    const rot = Number(layer.rot || 0).toFixed(1);
+    const attr = interactive ? ` data-fe-layer="${esc(layer.id)}"` : '';
+    return `<g${attr} transform="translate(${x} ${y}) rotate(${rot})">${renderFlagShapeInner(layer)}</g>`;
+  }
+
+  function buildFlagLayersSvgDataUrl(spec) {
+    const bg = `<rect width="${FLAG_W}" height="${FLAG_H}" fill="${esc(spec?.bgColor || '#1d4e89')}"/>`;
+    const body = (spec?.layers || []).map((l) => renderFlagLayerSvg(l, false)).join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${FLAG_W} ${FLAG_H}">${bg}${body}</svg>`;
     return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
+
+  function makeFlagTemplateSpec(tplId, primaryColor = '#1d4e89') {
+    const mk = (type, x, y, w, h, color, rot = 0) => ({ id: newFlagLayerId(), type, x, y, w, h, rot, color });
+    if (tplId === 'soviet') {
+      return {
+        bgColor: '#9f1d18',
+        layers: [
+          mk('hammer-sickle', 24, 24, 21, 21, '#f5cf5b', 0),
+          mk('star', 24, 9, 8.5, 8.5, '#f5cf5b', 0),
+        ],
+      };
+    }
+    if (tplId === 'h-tricolor') {
+      return {
+        bgColor: primaryColor,
+        layers: [
+          mk('rect', 60, 40, 120, 27, '#f4f7fb'),
+          mk('rect', 60, 67, 120, 27, '#1d3557'),
+        ],
+      };
+    }
+    if (tplId === 'v-tricolor') {
+      return {
+        bgColor: primaryColor,
+        layers: [
+          mk('rect', 60, 40, 40, 80, '#f4f7fb'),
+          mk('rect', 100, 40, 40, 80, '#a42424'),
+        ],
+      };
+    }
+    if (tplId === 'h-bicolor') {
+      return {
+        bgColor: primaryColor,
+        layers: [mk('rect', 60, 60, 120, 40, '#f4f7fb')],
+      };
+    }
+    if (tplId === 'v-bicolor') {
+      return {
+        bgColor: primaryColor,
+        layers: [mk('rect', 90, 40, 60, 80, '#ece5d5')],
+      };
+    }
+    if (tplId === 'nordic') {
+      return {
+        bgColor: primaryColor,
+        layers: [
+          mk('rect', 42, 40, 18, 80, '#ffffff'),
+          mk('rect', 60, 40, 120, 18, '#ffffff'),
+          mk('rect', 42, 40, 11, 80, '#d8a648'),
+          mk('rect', 60, 40, 120, 11, '#d8a648'),
+        ],
+      };
+    }
+    if (tplId === 'cross') {
+      return {
+        bgColor: primaryColor,
+        layers: [
+          mk('rect', 60, 40, 18, 80, '#f4f7fb'),
+          mk('rect', 60, 40, 120, 18, '#f4f7fb'),
+        ],
+      };
+    }
+    if (tplId === 'saltire') {
+      return {
+        bgColor: primaryColor,
+        layers: [
+          mk('stripe-diag', 60, 40, 155, 14, '#ffffff', 33.7),
+          mk('stripe-diag', 60, 40, 155, 14, '#ffffff', -33.7),
+        ],
+      };
+    }
+    if (tplId === 'chevron') {
+      return {
+        bgColor: primaryColor,
+        layers: [
+          mk('rect', 60, 60, 120, 40, '#f4f7fb'),
+          mk('triangle', 26, 40, 80, 56, '#d8a648', 90),
+        ],
+      };
+    }
+    if (tplId === 'canton') {
+      return {
+        bgColor: '#f4f7fb',
+        layers: [
+          mk('rect', 60, 7, 120, 13.5, primaryColor),
+          mk('rect', 60, 33.5, 120, 13.5, primaryColor),
+          mk('rect', 60, 60, 120, 13.5, primaryColor),
+          mk('rect', 28, 23, 56, 46, '#1b3b6f'),
+          mk('star', 28, 23, 18, 18, '#ffffff'),
+        ],
+      };
+    }
+    if (tplId === 'democratic') {
+      return {
+        bgColor: '#1d4e89',
+        layers: [
+          mk('rect', 60, 40, 120, 27, '#f4f7fb'),
+          mk('rect', 60, 67, 120, 27, '#2a6f97'),
+          mk('ring', 60, 40, 24, 24, '#1d4e89'),
+          mk('star', 60, 40, 14, 14, '#1d4e89'),
+        ],
+      };
+    }
+    if (tplId === 'nationalist') {
+      return {
+        bgColor: '#1a1d22',
+        layers: [
+          mk('rect', 60, 40, 18, 80, '#7c2019'),
+          mk('rect', 60, 40, 120, 18, '#7c2019'),
+          mk('rect', 60, 40, 11, 80, '#d8a648'),
+          mk('rect', 60, 40, 120, 11, '#d8a648'),
+          mk('diamond', 60, 40, 24, 28, '#f4e4b8'),
+        ],
+      };
+    }
+    if (tplId === 'nonaligned') {
+      return {
+        bgColor: primaryColor || '#235946',
+        layers: [
+          mk('rect', 90, 40, 60, 80, '#ece5d5'),
+          mk('circle', 60, 40, 24, 24, '#d8a648'),
+        ],
+      };
+    }
+    return { bgColor: primaryColor || '#1d4e89', layers: [] };
+  }
+
+  function defaultSpecForIdeology(n, ideo) {
+    const baseHex = colorToHex(n?.color || '#336688');
+    if (ideo === 'communist') return makeFlagTemplateSpec('soviet', '#9f1d18');
+    if (ideo === 'nationalist') return makeFlagTemplateSpec('nationalist', baseHex);
+    if (ideo === 'democratic') return makeFlagTemplateSpec('democratic', baseHex);
+    return makeFlagTemplateSpec('nonaligned', baseHex);
   }
 
   function openFlagEditor(cid, startIdeo = 'democratic') {
     const n = nation(cid);
     if (!n) return;
     let activeIdeo = IDEOLOGIES[startIdeo] ? startIdeo : (n.ideoStart || 'democratic');
-    const draftSpec = {};
-    const uploadedUrl = {};
+    const draftSpecs = {};
+    const dirtyMask = {};
+    const rasterOverrides = {};
+
     for (const k of IDEO_ORDER) {
-      const def = IDEO_FLAG_PRESETS[k] || IDEO_FLAG_PRESETS.nonaligned;
-      draftSpec[k] = {
-        ...def,
-        c1: k === n.ideoStart ? colorToHex(n.color) : def.c1,
-      };
-      uploadedUrl[k] = n.customFlags && n.customFlags[k] ? n.customFlags[k] : null;
+      const existingUrl = n.customFlags?.[k] || null;
+      const existingSpec = n.customFlagSpecs?.[k];
+      if (existingSpec && Array.isArray(existingSpec.layers)) {
+        draftSpecs[k] = JSON.parse(JSON.stringify(existingSpec));
+        for (const l of draftSpecs[k].layers) if (!l.id) l.id = newFlagLayerId();
+        dirtyMask[k] = true;
+        rasterOverrides[k] = null;
+      } else if (existingUrl && !existingUrl.startsWith('data:image/svg+xml')) {
+        draftSpecs[k] = defaultSpecForIdeology(n, k);
+        dirtyMask[k] = true;
+        rasterOverrides[k] = existingUrl;
+      } else {
+        draftSpecs[k] = defaultSpecForIdeology(n, k);
+        dirtyMask[k] = !!existingUrl;
+        rasterOverrides[k] = null;
+      }
     }
+
+    let selectedLayerId = draftSpecs[activeIdeo].layers.at(-1)?.id || null;
 
     const card = el('div', 'modal-inner flag-editor-modal');
     card.innerHTML = `
       <header class="modal-head">
-        <div><p class="eyebrow">Flag Editor</p><h3>${esc(n.name)} — All 4 Ideology Flags</h3></div>
+        <div><p class="eyebrow">Custom Flag Builder</p><h3>${esc(n.name)} — All 4 Ideology Flags</h3></div>
         <button class="modal-x" data-close>×</button>
       </header>
       <div class="fe-tabs" id="feTabs">
         ${IDEO_ORDER.map((k) => `<button type="button" class="fe-tab${k === activeIdeo ? ' active' : ''}" data-fe-ideo="${k}">${IDEOLOGIES[k].label}</button>`).join('')}
       </div>
-      <div class="fe-body">
+      <div class="fe-workspace">
         <div class="fe-preview-col">
-          <div class="fe-canvas-wrap"><img id="fePreviewImg" alt="" /></div>
-          <label class="btn btn-sm btn-ghost" style="cursor:pointer;">
-            Upload Image
-            <input id="feUploadInput" type="file" accept="image/*" hidden />
-          </label>
-          <button type="button" class="btn btn-sm btn-ghost" id="feResetOneBtn">Reset This Flag</button>
+          <div class="fe-canvas-wrap" id="feCanvasWrap">
+            <svg id="feSvgCanvas" viewBox="0 0 ${FLAG_W} ${FLAG_H}" xmlns="http://www.w3.org/2000/svg"></svg>
+            <img id="feRasterImg" alt="" hidden />
+          </div>
+          <div class="fe-bg-bar">
+            <label for="feBgColor">Background</label>
+            <input id="feBgColor" type="color" />
+          </div>
+          <div class="fe-template-row">
+            <select id="feTemplateSel">${FLAG_TEMPLATES.map((t) => `<option value="${t.id}">${t.label}</option>`).join('')}</select>
+            <button type="button" class="btn btn-sm btn-ghost" id="feApplyTplBtn">Apply</button>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <label class="btn btn-sm btn-ghost" style="cursor:pointer;flex:1 1 auto;text-align:center;">
+              Upload Image
+              <input id="feUploadInput" type="file" accept="image/*" hidden />
+            </label>
+            <button type="button" class="btn btn-sm btn-ghost" id="feResetOneBtn" style="flex:1 1 auto;">Reset Flag</button>
+          </div>
         </div>
-        <div class="fe-controls">
-          <div class="fe-ctrl">
-            <label>Layout</label>
-            <select id="feLayout">${FLAG_LAYOUTS.map((l) => `<option value="${l.id}">${l.label}</option>`).join('')}</select>
+        <div class="fe-shapes-section">
+          <p class="fe-section-label">Add Shape or Emblem (Drag on canvas to move)</p>
+          <div class="fe-shape-palette" id="feShapePalette">
+            ${FLAG_SHAPE_DEFS.map((d) => `
+              <button type="button" class="fe-shape-add" data-fe-add="${d.type}" title="Add ${esc(d.label)}">
+                <svg viewBox="0 0 24 24" fill="currentColor">${d.icon}</svg>
+                <span>${esc(d.label)}</span>
+              </button>
+            `).join('')}
           </div>
-          <div class="fe-row three">
-            <div class="fe-ctrl"><label>Color 1</label><input id="feC1" type="color" /></div>
-            <div class="fe-ctrl"><label>Color 2</label><input id="feC2" type="color" /></div>
-            <div class="fe-ctrl"><label>Color 3</label><input id="feC3" type="color" /></div>
-          </div>
-          <div class="fe-row">
-            <div class="fe-ctrl">
-              <label>Emblem</label>
-              <select id="feEmblem">${FLAG_EMBLEMS.map((em) => `<option value="${em.id}">${em.label}</option>`).join('')}</select>
-            </div>
-            <div class="fe-ctrl">
-              <label>Position</label>
-              <select id="fePos">
-                <option value="center">Center</option>
-                <option value="canton">Canton (Top-Left)</option>
-                <option value="hoist">Hoist (Left)</option>
-              </select>
-            </div>
-          </div>
-          <div class="fe-ctrl"><label>Emblem Color</label><input id="feEC" type="color" /></div>
+          <div class="fe-inspector" id="feInspector"></div>
+          <p class="fe-section-label">Layers (Top drawn last)</p>
+          <div class="fe-layers-list" id="feLayersList"></div>
         </div>
       </div>
       <div class="fe-actions">
@@ -7333,58 +7529,303 @@ create policy "Public insert community_maps" on public.community_maps for insert
       </div>`;
     openModal(card);
 
-    const previewImg = $('#fePreviewImg', card);
-    const layoutSel = $('#feLayout', card);
-    const c1In = $('#feC1', card);
-    const c2In = $('#feC2', card);
-    const c3In = $('#feC3', card);
-    const embSel = $('#feEmblem', card);
-    const posSel = $('#fePos', card);
-    const ecIn = $('#feEC', card);
+    const svgEl = $('#feSvgCanvas', card);
+    const rasterImg = $('#feRasterImg', card);
+    const bgIn = $('#feBgColor', card);
+    const tplSel = $('#feTemplateSel', card);
+    const inspEl = $('#feInspector', card);
+    const layersEl = $('#feLayersList', card);
 
-    const syncControlsFromActive = () => {
-      const sp = draftSpec[activeIdeo];
-      layoutSel.value = sp.layout;
-      c1In.value = sp.c1;
-      c2In.value = sp.c2;
-      c3In.value = sp.c3;
-      embSel.value = sp.emblem;
-      posSel.value = sp.pos;
-      ecIn.value = sp.ec;
-      previewImg.src = uploadedUrl[activeIdeo] || nationFlagUrlForIdeo(n, activeIdeo, 80);
-      card.querySelectorAll('[data-fe-ideo]').forEach((b) => b.classList.toggle('active', b.dataset.feIdeo === activeIdeo));
-    };
+    const getSpec = () => draftSpecs[activeIdeo];
+    const getSelectedLayer = () => getSpec().layers.find((l) => l.id === selectedLayerId) || null;
 
-    const applyDesignerChange = () => {
-      draftSpec[activeIdeo] = {
-        layout: layoutSel.value,
-        c1: c1In.value,
-        c2: c2In.value,
-        c3: c3In.value,
-        emblem: embSel.value,
-        pos: posSel.value,
-        ec: ecIn.value,
+    const svgClientToViewBox = (clientX, clientY) => {
+      const r = svgEl.getBoundingClientRect();
+      if (!r.width || !r.height) return { x: 60, y: 40 };
+      return {
+        x: Math.max(-10, Math.min(FLAG_W + 10, ((clientX - r.left) / r.width) * FLAG_W)),
+        y: Math.max(-10, Math.min(FLAG_H + 10, ((clientY - r.top) / r.height) * FLAG_H)),
       };
-      const url = buildFlagSvgDataUrl(draftSpec[activeIdeo]);
-      uploadedUrl[activeIdeo] = url;
-      previewImg.src = url;
     };
+
+    const renderCanvas = () => {
+      const spec = getSpec();
+      bgIn.value = spec.bgColor || '#1d4e89';
+      if (rasterOverrides[activeIdeo]) {
+        svgEl.setAttribute('hidden', '');
+        rasterImg.hidden = false;
+        rasterImg.src = rasterOverrides[activeIdeo];
+        return;
+      }
+      rasterImg.hidden = true;
+      svgEl.removeAttribute('hidden');
+      const sel = getSelectedLayer();
+      let selBox = '';
+      if (sel) {
+        const sw = Number(sel.w) || 20;
+        const sh = FLAG_SHAPE_BY_TYPE[sel.type]?.twoDim ? (Number(sel.h) || sw) : sw;
+        selBox = `<g transform="translate(${Number(sel.x).toFixed(2)} ${Number(sel.y).toFixed(2)}) rotate(${Number(sel.rot || 0).toFixed(1)})">
+          <rect class="fe-sel-box" x="${(-sw / 2 - 2).toFixed(2)}" y="${(-sh / 2 - 2).toFixed(2)}" width="${(sw + 4).toFixed(2)}" height="${(sh + 4).toFixed(2)}"/>
+        </g>`;
+      }
+      svgEl.innerHTML = `<rect width="${FLAG_W}" height="${FLAG_H}" fill="${esc(spec.bgColor)}"/>${spec.layers.map((l) => renderFlagLayerSvg(l, true)).join('')}${selBox}`;
+    };
+
+    const renderInspector = () => {
+      const sel = getSelectedLayer();
+      if (!sel) {
+        inspEl.innerHTML = `<div class="empty-msg" style="margin:0;font-size:11.5px;">Select a shape on the flag or click any shape above to add one.</div>`;
+        return;
+      }
+      const def = FLAG_SHAPE_BY_TYPE[sel.type] || { label: sel.type, twoDim: true };
+      inspEl.innerHTML = `
+        <div class="fe-insp-head">
+          <strong>${esc(def.label)}</strong>
+          <div class="fe-insp-btns">
+            <button type="button" class="btn btn-sm btn-ghost" id="feLayerUp" title="Bring Forward">↑</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="feLayerDown" title="Send Back">↓</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="feLayerDup" title="Duplicate">Copy</button>
+            <button type="button" class="btn btn-sm btn-danger" id="feLayerDel" title="Delete">Del</button>
+          </div>
+        </div>
+        <div class="fe-sliders">
+          <div class="fe-ctrl">
+            <label>Color</label>
+            <input id="feShColor" type="color" value="${esc(sel.color || '#ffffff')}" />
+          </div>
+          <div class="fe-ctrl">
+            <label>Rotate <span id="feValRot">${Math.round(sel.rot || 0)}°</span></label>
+            <input id="feShRot" type="range" min="-180" max="180" step="1" value="${Math.round(sel.rot || 0)}" />
+          </div>
+          <div class="fe-ctrl">
+            <label>X Position <span id="feValX">${Math.round(sel.x)}</span></label>
+            <input id="feShX" type="range" min="0" max="${FLAG_W}" step="0.5" value="${sel.x}" />
+          </div>
+          <div class="fe-ctrl">
+            <label>Y Position <span id="feValY">${Math.round(sel.y)}</span></label>
+            <input id="feShY" type="range" min="0" max="${FLAG_H}" step="0.5" value="${sel.y}" />
+          </div>
+          <div class="fe-ctrl">
+            <label>${def.twoDim ? 'Width' : 'Size'} <span id="feValW">${Math.round(sel.w)}</span></label>
+            <input id="feShW" type="range" min="4" max="160" step="1" value="${sel.w}" />
+          </div>
+          ${def.twoDim ? `
+          <div class="fe-ctrl">
+            <label>Height <span id="feValH">${Math.round(sel.h)}</span></label>
+            <input id="feShH" type="range" min="2" max="120" step="1" value="${sel.h}" />
+          </div>` : ''}
+        </div>`;
+
+      const bindRange = (id, key, valId, suffix = '') => {
+        const input = $(id, inspEl);
+        if (!input) return;
+        input.addEventListener('input', () => {
+          sel[key] = Number(input.value);
+          if (!def.twoDim && key === 'w') sel.h = sel.w;
+          dirtyMask[activeIdeo] = true;
+          rasterOverrides[activeIdeo] = null;
+          const vEl = $(valId, inspEl);
+          if (vEl) vEl.textContent = `${Math.round(sel[key])}${suffix}`;
+          renderCanvas();
+        });
+      };
+      $('#feShColor', inspEl).addEventListener('input', (e) => {
+        sel.color = e.target.value;
+        dirtyMask[activeIdeo] = true;
+        rasterOverrides[activeIdeo] = null;
+        renderCanvas();
+        renderLayers();
+      });
+      bindRange('#feShRot', 'rot', '#feValRot', '°');
+      bindRange('#feShX', 'x', '#feValX');
+      bindRange('#feShY', 'y', '#feValY');
+      bindRange('#feShW', 'w', '#feValW');
+      bindRange('#feShH', 'h', '#feValH');
+
+      $('#feLayerUp', inspEl).addEventListener('click', () => {
+        const arr = getSpec().layers;
+        const idx = arr.findIndex((l) => l.id === sel.id);
+        if (idx >= 0 && idx < arr.length - 1) {
+          [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+          dirtyMask[activeIdeo] = true;
+          renderAll();
+        }
+      });
+      $('#feLayerDown', inspEl).addEventListener('click', () => {
+        const arr = getSpec().layers;
+        const idx = arr.findIndex((l) => l.id === sel.id);
+        if (idx > 0) {
+          [arr[idx], arr[idx - 1]] = [arr[idx - 1], arr[idx]];
+          dirtyMask[activeIdeo] = true;
+          renderAll();
+        }
+      });
+      $('#feLayerDup', inspEl).addEventListener('click', () => {
+        const copy = {
+          ...sel,
+          id: newFlagLayerId(),
+          x: Math.min(FLAG_W - 4, Number(sel.x) + 6),
+          y: Math.min(FLAG_H - 4, Number(sel.y) + 6),
+        };
+        getSpec().layers.push(copy);
+        selectedLayerId = copy.id;
+        dirtyMask[activeIdeo] = true;
+        rasterOverrides[activeIdeo] = null;
+        renderAll();
+      });
+      $('#feLayerDel', inspEl).addEventListener('click', () => {
+        const spec = getSpec();
+        spec.layers = spec.layers.filter((l) => l.id !== sel.id);
+        selectedLayerId = spec.layers.at(-1)?.id || null;
+        dirtyMask[activeIdeo] = true;
+        rasterOverrides[activeIdeo] = null;
+        renderAll();
+      });
+    };
+
+    const renderLayers = () => {
+      const layers = getSpec().layers;
+      if (!layers.length) {
+        layersEl.innerHTML = `<div class="empty-msg" style="margin:0;font-size:11px;">No shapes yet — click any shape button above to add one.</div>`;
+        return;
+      }
+      layersEl.innerHTML = [...layers].reverse().map((l) => {
+        const def = FLAG_SHAPE_BY_TYPE[l.type] || { label: l.type };
+        const act = l.id === selectedLayerId ? ' active' : '';
+        return `<div class="fe-layer-item${act}" data-fe-pick="${esc(l.id)}">
+          <div class="fe-layer-left">
+            <span class="swatch" style="background:${esc(l.color)};width:11px;height:11px;"></span>
+            <span>${esc(def.label)}</span>
+          </div>
+          <span class="muted" style="font-size:10px;">${Math.round(l.x)}, ${Math.round(l.y)}</span>
+        </div>`;
+      }).join('');
+      layersEl.querySelectorAll('[data-fe-pick]').forEach((row) => {
+        row.addEventListener('click', () => {
+          selectedLayerId = row.dataset.fePick;
+          renderAll();
+        });
+      });
+    };
+
+    const renderAll = () => {
+      card.querySelectorAll('[data-fe-ideo]').forEach((b) => b.classList.toggle('active', b.dataset.feIdeo === activeIdeo));
+      if (!tplSel.dataset.touched) {
+        tplSel.value = activeIdeo === 'communist' ? 'soviet' : (IDEOLOGIES[activeIdeo] ? activeIdeo : 'blank');
+      }
+      renderCanvas();
+      renderInspector();
+      renderLayers();
+    };
+
+    // Drag shapes directly on SVG canvas
+    let dragState = null;
+    svgEl.addEventListener('pointerdown', (e) => {
+      const g = e.target.closest?.('[data-fe-layer]');
+      if (!g) {
+        selectedLayerId = null;
+        renderAll();
+        return;
+      }
+      const lid = g.dataset.feLayer;
+      selectedLayerId = lid;
+      const sel = getSelectedLayer();
+      if (!sel) return;
+      const pt = svgClientToViewBox(e.clientX, e.clientY);
+      dragState = { lid, startX: sel.x, startY: sel.y, ptX: pt.x, ptY: pt.y };
+      svgEl.setPointerCapture?.(e.pointerId);
+      renderAll();
+    });
+    svgEl.addEventListener('pointermove', (e) => {
+      if (!dragState) return;
+      const sel = getSpec().layers.find((l) => l.id === dragState.lid);
+      if (!sel) return;
+      const pt = svgClientToViewBox(e.clientX, e.clientY);
+      sel.x = Math.max(0, Math.min(FLAG_W, dragState.startX + (pt.x - dragState.ptX)));
+      sel.y = Math.max(0, Math.min(FLAG_H, dragState.startY + (pt.y - dragState.ptY)));
+      dirtyMask[activeIdeo] = true;
+      rasterOverrides[activeIdeo] = null;
+      renderCanvas();
+      const xSlider = $('#feShX', inspEl);
+      const ySlider = $('#feShY', inspEl);
+      const xVal = $('#feValX', inspEl);
+      const yVal = $('#feValY', inspEl);
+      if (xSlider) xSlider.value = sel.x;
+      if (ySlider) ySlider.value = sel.y;
+      if (xVal) xVal.textContent = String(Math.round(sel.x));
+      if (yVal) yVal.textContent = String(Math.round(sel.y));
+    });
+    const endDrag = () => {
+      if (dragState) {
+        dragState = null;
+        renderLayers();
+      }
+    };
+    svgEl.addEventListener('pointerup', endDrag);
+    svgEl.addEventListener('pointercancel', endDrag);
 
     card.querySelectorAll('[data-fe-ideo]').forEach((b) => {
       b.addEventListener('click', () => {
         activeIdeo = b.dataset.feIdeo;
-        syncControlsFromActive();
+        selectedLayerId = getSpec().layers.at(-1)?.id || null;
+        delete tplSel.dataset.touched;
+        renderAll();
       });
     });
-    for (const ctrl of [layoutSel, c1In, c2In, c3In, embSel, posSel, ecIn]) {
-      ctrl.addEventListener('input', applyDesignerChange);
-      ctrl.addEventListener('change', applyDesignerChange);
-    }
-    $('#feResetOneBtn', card).addEventListener('click', () => {
-      uploadedUrl[activeIdeo] = null;
-      if (n.customFlags) delete n.customFlags[activeIdeo];
-      previewImg.src = nationFlagUrlForIdeo(n, activeIdeo, 80);
+
+    bgIn.addEventListener('input', () => {
+      getSpec().bgColor = bgIn.value;
+      dirtyMask[activeIdeo] = true;
+      rasterOverrides[activeIdeo] = null;
+      renderCanvas();
     });
+
+    tplSel.addEventListener('change', () => { tplSel.dataset.touched = '1'; });
+    $('#feApplyTplBtn', card).addEventListener('click', () => {
+      const next = makeFlagTemplateSpec(tplSel.value, colorToHex(n.color || '#1d4e89'));
+      draftSpecs[activeIdeo] = next;
+      selectedLayerId = next.layers.at(-1)?.id || null;
+      dirtyMask[activeIdeo] = true;
+      rasterOverrides[activeIdeo] = null;
+      renderAll();
+    });
+
+    card.querySelectorAll('[data-fe-add]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const type = btn.dataset.feAdd;
+        const def = FLAG_SHAPE_BY_TYPE[type];
+        if (!def) return;
+        const spec = getSpec();
+        const defColor = type === 'hammer-sickle' ? '#f5cf5b'
+          : (spec.bgColor.toLowerCase() === '#ffffff' || spec.bgColor.toLowerCase() === '#f4f7fb' ? '#1d3557' : '#f5cf5b');
+        const layer = {
+          id: newFlagLayerId(),
+          type,
+          x: 60,
+          y: 40,
+          w: def.defW,
+          h: def.defH,
+          rot: type === 'stripe-diag' ? 33.7 : 0,
+          color: defColor,
+        };
+        spec.layers.push(layer);
+        selectedLayerId = layer.id;
+        dirtyMask[activeIdeo] = true;
+        rasterOverrides[activeIdeo] = null;
+        renderAll();
+      });
+    });
+
+    $('#feResetOneBtn', card).addEventListener('click', () => {
+      draftSpecs[activeIdeo] = defaultSpecForIdeology(n, activeIdeo);
+      selectedLayerId = draftSpecs[activeIdeo].layers.at(-1)?.id || null;
+      dirtyMask[activeIdeo] = false;
+      rasterOverrides[activeIdeo] = null;
+      if (n.customFlags) delete n.customFlags[activeIdeo];
+      if (n.customFlagSpecs) delete n.customFlagSpecs[activeIdeo];
+      renderAll();
+    });
+
     $('#feUploadInput', card).addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -7393,32 +7834,43 @@ create policy "Public insert community_maps" on public.community_maps for insert
         const img = new Image();
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          canvas.width = 120;
-          canvas.height = 80;
+          canvas.width = FLAG_W;
+          canvas.height = FLAG_H;
           const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, 120, 80);
-          uploadedUrl[activeIdeo] = canvas.toDataURL('image/png');
-          previewImg.src = uploadedUrl[activeIdeo];
+          ctx.drawImage(img, 0, 0, FLAG_W, FLAG_H);
+          rasterOverrides[activeIdeo] = canvas.toDataURL('image/png');
+          dirtyMask[activeIdeo] = true;
+          renderAll();
         };
         img.src = String(reader.result || '');
       };
       reader.readAsDataURL(file);
     });
+
     $('#feSaveAllBtn', card).addEventListener('click', () => {
-      const next = {};
+      const nextFlags = {};
+      const nextSpecs = {};
       for (const k of IDEO_ORDER) {
-        if (uploadedUrl[k]) next[k] = uploadedUrl[k];
+        if (!dirtyMask[k]) continue;
+        if (rasterOverrides[k]) {
+          nextFlags[k] = rasterOverrides[k];
+        } else {
+          nextFlags[k] = buildFlagLayersSvgDataUrl(draftSpecs[k]);
+          nextSpecs[k] = JSON.parse(JSON.stringify(draftSpecs[k]));
+        }
       }
-      if (Object.keys(next).length) n.customFlags = next;
+      if (Object.keys(nextFlags).length) n.customFlags = nextFlags;
       else delete n.customFlags;
+      if (Object.keys(nextSpecs).length) n.customFlagSpecs = nextSpecs;
+      else delete n.customFlagSpecs;
       for (const k of IDEO_ORDER) ideoCache.delete(`${n.id}:${k}`);
       S.customMapActive = true;
       closeModal();
-      toast(`Flags saved for ${n.name}`, 'ok');
+      toast(`Custom flags saved for ${n.name}`, 'ok');
       if (S.phase === 'editor') renderRail();
     });
 
-    syncControlsFromActive();
+    renderAll();
   }
 
   /* ---------------- Map Editor ---------------- */
@@ -7526,6 +7978,19 @@ create policy "Public insert community_maps" on public.community_maps for insert
     const palette = ['#d8a648', '#4f9d92', '#c85b4d', '#5c83c4', '#a774c9', '#77ab59', '#d97b38', '#4ab5b5'];
     const color = palette[idx % palette.length];
     const name = `New Nation ${idx}`;
+    const tempN = { baseColor: color, ideoStart: 'democratic' };
+    const customColors = {
+      democratic: colorToHex(color),
+      communist: colorToHex(ideologyColor(tempN, 'communist')),
+      nationalist: colorToHex(ideologyColor(tempN, 'nationalist')),
+      nonaligned: colorToHex(ideologyColor(tempN, 'nonaligned')),
+    };
+    const specs = {
+      democratic: makeFlagTemplateSpec('democratic', color),
+      communist: makeFlagTemplateSpec('soviet', '#9f1d18'),
+      nationalist: makeFlagTemplateSpec('nationalist', color),
+      nonaligned: makeFlagTemplateSpec('nonaligned', color),
+    };
     const n = {
       id,
       name,
@@ -7537,11 +8002,13 @@ create policy "Public insert community_maps" on public.community_maps for insert
       ideo: 'democratic',
       capital: `${name} City`,
       area: 10,
+      customColors,
+      customFlagSpecs: specs,
       customFlags: {
-        democratic: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.democratic, c1: color }),
-        communist: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.communist }),
-        nationalist: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.nationalist, c2: color }),
-        nonaligned: buildFlagSvgDataUrl({ ...IDEO_FLAG_PRESETS.nonaligned, c1: color }),
+        democratic: buildFlagLayersSvgDataUrl(specs.democratic),
+        communist: buildFlagLayersSvgDataUrl(specs.communist),
+        nationalist: buildFlagLayersSvgDataUrl(specs.nationalist),
+        nonaligned: buildFlagLayersSvgDataUrl(specs.nonaligned),
       },
     };
     S.nations.set(id, n);
@@ -7587,7 +8054,6 @@ create policy "Public insert community_maps" on public.community_maps for insert
     if (S.editorRailMode === 'country' && S.editorEditCid && nation(S.editorEditCid)) {
       const n = nation(S.editorEditCid);
       const wrap = el('section', 'rail-block ed-country-menu');
-      const hexColor = colorToHex(n.color);
       wrap.innerHTML = `
         <div class="ed-panel-head">
           <p class="eyebrow">Country Menu</p>
@@ -7606,17 +8072,30 @@ create policy "Public insert community_maps" on public.community_maps for insert
             <input id="edEditCap" type="text" maxlength="44" value="${esc(n.capital || '')}" placeholder="Capital name…" />
           </div>
           <div class="ed-field">
-            <label>Map Color</label>
-            <div class="ed-color-row">
-              <input id="edEditColor" type="color" value="${hexColor}" />
-              <input id="edEditColorHex" type="text" value="${hexColor}" maxlength="16" />
-            </div>
-          </div>
-          <div class="ed-field">
             <label>Starting Ideology</label>
             <select id="edEditIdeo">
               ${IDEO_ORDER.map((k) => `<option value="${k}"${n.ideoStart === k ? ' selected' : ''}>${IDEOLOGIES[k].label}</option>`).join('')}
             </select>
+          </div>
+          <div class="ed-field">
+            <label>Map Colors (Per Ideology)</label>
+            <div class="ed-colors-grid">
+              ${IDEO_ORDER.map((k) => {
+                const hex = colorToHex(ideologyColor(n, k));
+                const isStart = k === n.ideoStart;
+                return `
+                  <div class="ed-ideo-color-card${isStart ? ' is-start' : ''}" data-ed-color-card="${k}">
+                    <div class="ed-ideo-color-head">
+                      <span>${IDEOLOGIES[k].label}</span>
+                      ${isStart ? '<em>Start</em>' : ''}
+                    </div>
+                    <div class="ed-ideo-color-inputs">
+                      <input type="color" data-ed-ideo-color="${k}" value="${hex}" />
+                      <input type="text" data-ed-ideo-hex="${k}" value="${hex}" maxlength="16" />
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
           </div>
           <div class="ed-field">
             <label>All 4 Ideology Flags (Click to open Flag Editor)</label>
@@ -7655,26 +8134,48 @@ create policy "Public insert community_maps" on public.community_maps for insert
         n.capital = e.target.value;
         S.customMapActive = true;
       });
-      const applyCol = (val) => {
-        n.color = val;
-        n.baseColor = val;
+      const applyIdeoColor = (ideoKey, val) => {
+        if (!n.customColors) {
+          n.customColors = {};
+          for (const k of IDEO_ORDER) n.customColors[k] = colorToHex(ideologyColor(n, k));
+        }
+        n.customColors[ideoKey] = val;
+        if (ideoKey === n.ideoStart) n.baseColor = val;
+        if (ideoKey === (n.ideo || n.ideoStart)) n.color = val;
         S.customMapActive = true;
         paint();
       };
-      $('#edEditColor', wrap).addEventListener('input', (e) => {
-        $('#edEditColorHex', wrap).value = e.target.value;
-        applyCol(e.target.value);
+      wrap.querySelectorAll('[data-ed-ideo-color]').forEach((inp) => {
+        const k = inp.dataset.edIdeoColor;
+        const hexInp = wrap.querySelector(`[data-ed-ideo-hex="${k}"]`);
+        inp.addEventListener('input', (e) => {
+          if (hexInp) hexInp.value = e.target.value;
+          applyIdeoColor(k, e.target.value);
+        });
       });
-      $('#edEditColorHex', wrap).addEventListener('change', (e) => {
-        const hex = colorToHex(e.target.value);
-        e.target.value = hex;
-        $('#edEditColor', wrap).value = hex;
-        applyCol(hex);
+      wrap.querySelectorAll('[data-ed-ideo-hex]').forEach((hexInp) => {
+        const k = hexInp.dataset.edIdeoHex;
+        const colInp = wrap.querySelector(`[data-ed-ideo-color="${k}"]`);
+        hexInp.addEventListener('change', (e) => {
+          const hex = colorToHex(e.target.value);
+          e.target.value = hex;
+          if (colInp) colInp.value = hex;
+          applyIdeoColor(k, hex);
+        });
       });
       $('#edEditIdeo', wrap).addEventListener('change', (e) => {
-        n.ideoStart = e.target.value;
-        n.ideo = e.target.value;
+        const nextIdeo = e.target.value;
+        if (!n.customColors) {
+          n.customColors = {};
+          for (const k of IDEO_ORDER) n.customColors[k] = colorToHex(ideologyColor(n, k));
+        }
+        n.ideoStart = nextIdeo;
+        n.ideo = nextIdeo;
+        n.color = n.customColors[nextIdeo] || ideologyColor(n, nextIdeo);
+        n.baseColor = n.color;
         S.customMapActive = true;
+        paint();
+        renderRail();
       });
       wrap.querySelectorAll('[data-open-fe]').forEach((btn) => {
         btn.addEventListener('click', () => openFlagEditor(n.id, btn.dataset.openFe));
