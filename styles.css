@@ -1611,6 +1611,12 @@ body.editor-open #editorHudBar {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: rgba(255, 255, 255, 0.03);
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+.ed-field-inline:focus-within,
+.ed-field-inline:hover {
+  border-color: var(--gold);
+  background: rgba(216, 166, 72, 0.08);
 }
 .ed-field-inline span {
   font-size: 10px;
@@ -1625,9 +1631,9 @@ body.editor-open #editorHudBar {
   color: var(--paper);
   font: inherit;
   font-size: 12px;
-  width: 112px;
+  width: 146px;
 }
-#edAuthorName { width: 82px; }
+#edAuthorName { width: 88px; }
 .btn.paint-lock-on {
   background: rgba(216, 166, 72, 0.24);
   border-color: var(--gold);
@@ -2282,7 +2288,43 @@ body.editor-open.paint-lock #provinces path {
   .fe-workspace { grid-template-columns: 1fr; }
 }
 
-/* Quick save bar inside Map Editor right panel */
+/* Map Name & Quick Save Card inside Map Editor right panel */
+.ed-map-meta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.025);
+}
+.ed-map-meta-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.ed-map-meta-card input,
+.ed-map-meta-card select {
+  width: 100%;
+  height: 31px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(4, 10, 11, 0.72);
+  color: var(--paper);
+  font: inherit;
+  font-size: 12.5px;
+}
+.ed-map-meta-card input:focus,
+.ed-map-meta-card select:focus {
+  outline: none;
+  border-color: var(--gold);
+}
 .ed-quick-save-bar {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

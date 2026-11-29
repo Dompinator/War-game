@@ -7591,17 +7591,35 @@ create policy "Public insert community_maps" on public.community_maps for insert
     toast(`Downloaded ${a.download}`, 'ok');
   }
 
-  async function saveEditorMapToAccount(closeAfterPrompt = false) {
+  function setEditorMapName(nextName, sourceEl = null) {
+    const clean = String(nextName != null ? nextName : '');
+    S.customMapMeta = {
+      ...(S.customMapMeta || {}),
+      name: clean,
+    };
+    const hudIn = $('#edMapName');
+    if (hudIn && sourceEl !== hudIn) hudIn.value = clean;
+    const railIn = $('#edRailMapName');
+    if (railIn && sourceEl !== railIn) railIn.value = clean;
+    if (S.phase === 'editor') {
+      const nl = $('#nationLine');
+      if (nl) nl.textContent = `Map Editor · ${clean.trim() || 'Custom World'}`;
+    }
+  }
+
+  async function saveEditorMapToAccount(opts = {}) {
+    const { forceNew = false, nameOverride = null } = typeof opts === 'object' && opts ? opts : {};
     if (!currentAccount) {
       openAccountModal({
         authMode: 'signup',
         reason: 'Sign in or create an account to save this map to your account.',
         showDownloadFallback: true,
-        onAfterLogin: () => saveEditorMapToAccount(closeAfterPrompt),
+        onAfterLogin: () => saveEditorMapToAccount({ forceNew, nameOverride }),
       });
       return null;
     }
-    const payload = serializeCurrentMap(null, currentAccount.username);
+    if (nameOverride != null) setEditorMapName(nameOverride);
+    const payload = serializeCurrentMap(nameOverride, currentAccount.username);
     payload.authorProfile = {
       id: currentAccount.id,
       username: currentAccount.username,
@@ -7610,7 +7628,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
     };
     const countryCount = payload.nations.filter((n) => payload.provinces.some((p) => p.cid === n.id)).length;
     const nowIso = new Date().toISOString();
-    const existingById = S.customMapMeta?.savedId
+    const existingById = !forceNew && S.customMapMeta?.savedId
       ? getAccountSavedMaps().find((m) => m.id === S.customMapMeta.savedId)
       : null;
     const savedId = existingById ? existingById.id : `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -7631,6 +7649,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       author: currentAccount.username,
       savedId,
     };
+    setEditorMapName(payload.name);
     if ($('#edAuthorName') && (!$('#edAuthorName').value || $('#edAuthorName').value === 'Player')) {
       $('#edAuthorName').value = currentAccount.username;
     }
@@ -7649,8 +7668,65 @@ create policy "Public insert community_maps" on public.community_maps for insert
         // local account storage already saved cleanly
       }
     }
+    if (S.phase === 'editor') renderRail();
     toast(`Saved "${payload.name}" to ${currentAccount.username}'s account`, 'ok');
     return record;
+  }
+
+  function openSaveMapModal() {
+    if (!currentAccount) {
+      openAccountModal({
+        authMode: 'signup',
+        reason: 'Sign in or create an account to save this map to your account.',
+        showDownloadFallback: true,
+        onAfterLogin: () => openSaveMapModal(),
+      });
+      return;
+    }
+    const existing = S.customMapMeta?.savedId
+      ? getAccountSavedMaps().find((m) => m.id === S.customMapMeta.savedId)
+      : null;
+    const curName = ($('#edMapName')?.value || S.customMapMeta?.name || 'Custom World').trim() || 'Custom World';
+    const card = el('div', 'modal-inner');
+    card.innerHTML = `
+      <header class="modal-head">
+        <div><p class="eyebrow">Save Map to Account</p><h3>Name &amp; Save Map</h3></div>
+        <button class="modal-x" data-close>×</button>
+      </header>
+      <form class="acct-form" id="saveMapForm">
+        <label>Map Name
+          <input id="saveMapNameIn" type="text" maxlength="48" value="${esc(curName)}" required />
+        </label>
+        <p style="font-size:11.5px;color:var(--muted);">Saving as <b>${esc(currentAccount.username)}</b>${existing ? ` · Currently linked to "${esc(existing.name)}"` : ''}.</p>
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-top:6px;">
+          <button type="button" class="btn btn-ghost" id="saveModalDlBtn">Download (.json)</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            ${existing ? `<button type="button" class="btn btn-ghost" id="saveAsNewBtn">Save as New</button>` : ''}
+            <button type="submit" class="btn btn-primary">${existing ? 'Save Changes' : 'Save Map'}</button>
+          </div>
+        </div>
+      </form>`;
+    openModal(card);
+    const nameIn = $('#saveMapNameIn', card);
+    setTimeout(() => { nameIn?.focus(); nameIn?.select(); }, 20);
+    nameIn?.addEventListener('input', (e) => setEditorMapName(e.target.value));
+    $('#saveModalDlBtn', card)?.addEventListener('click', () => {
+      setEditorMapName(nameIn.value);
+      closeModal();
+      exportEditorMapFile();
+    });
+    $('#saveAsNewBtn', card)?.addEventListener('click', async () => {
+      const nm = nameIn.value.trim() || 'Custom World';
+      closeModal();
+      await saveEditorMapToAccount({ forceNew: true, nameOverride: nm });
+    });
+    $('#saveMapForm', card)?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const nm = nameIn.value.trim() || 'Custom World';
+      closeModal();
+      await saveEditorMapToAccount({ forceNew: false, nameOverride: nm });
+    });
   }
 
   function colorToHex(col) {
@@ -8589,7 +8665,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
     $('#setup').hidden = true;
     document.body.classList.remove('menu-open', 'setup-open');
     document.body.classList.add('editor-open');
-    if ($('#edMapName')) $('#edMapName').value = S.customMapMeta?.name || 'Custom World';
+    setEditorMapName(S.customMapMeta?.name || 'Custom World');
     if ($('#edAuthorName')) {
       const defAuth = (S.customMapMeta?.author && S.customMapMeta.author !== 'Player')
         ? S.customMapMeta.author
@@ -8602,7 +8678,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
     $('#flagFallback').hidden = false;
     $('#flagFallback').textContent = 'ME';
     $('#flagImg').hidden = true;
-    $('#nationLine').textContent = 'Map Editor · Paint & customize world';
+    $('#nationLine').textContent = `Map Editor · ${S.customMapMeta?.name || 'Custom World'}`;
     paint();
     renderRail();
     setHint('Click a country rectangle to paint territories, or click its flag to edit country & 4 ideology flags', true);
@@ -8933,7 +9009,20 @@ create policy "Public insert community_maps" on public.community_maps for insert
       : brushN ? `Brush: ${brushN.name}` : 'No brush selected';
     const brushDot = S.editorBrushCid === '__unclaim__' ? '#1b2c2e' : (brushN ? brushN.color : 'transparent');
 
+    const savedList = getAccountSavedMaps();
     headBlock.innerHTML = `
+      <div class="ed-map-meta-card">
+        <label>Map Name
+          <input id="edRailMapName" type="text" maxlength="48" value="${esc(S.customMapMeta?.name || 'Custom World')}" placeholder="Enter map name…" />
+        </label>
+        ${savedList.length ? `
+          <label>Select Saved Map
+            <select id="edSelectSavedMap">
+              <option value="">— Current / Unsaved Map —</option>
+              ${savedList.map((m) => `<option value="${esc(m.id)}"${S.customMapMeta?.savedId === m.id ? ' selected' : ''}>${esc(m.name)} (${m.countryCount || 0})</option>`).join('')}
+            </select>
+          </label>` : ''}
+      </div>
       <div class="ed-quick-save-bar">
         <button type="button" class="btn btn-sm btn-primary" id="edRailSaveBtn" title="Save map to your account">Save</button>
         <button type="button" class="btn btn-sm btn-ghost" id="edRailDlBtn" title="Download map as JSON">Download</button>
@@ -8959,6 +9048,25 @@ create policy "Public insert community_maps" on public.community_maps for insert
       <p class="rail-note" style="margin-bottom:8px;">Click a country rectangle to paint with its color. Click its flag to open its Country & Flag Editor menu.</p>
       <div class="ed-rect-list" id="edRectList"></div>`;
     body.appendChild(headBlock);
+
+    $('#edRailMapName', headBlock)?.addEventListener('input', (e) => setEditorMapName(e.target.value, e.target));
+    $('#edSelectSavedMap', headBlock)?.addEventListener('change', (e) => {
+      const id = e.target.value;
+      if (!id) {
+        if (S.customMapMeta) delete S.customMapMeta.savedId;
+        return;
+      }
+      const found = getAccountSavedMaps().find((m) => m.id === id);
+      if (found) {
+        try {
+          applyCustomMap(found.data);
+          S.customMapMeta.savedId = found.id;
+          setEditorMapName(found.name);
+          renderRail();
+          toast(`Loaded "${found.name}"`, 'ok');
+        } catch (err) { toast(err.message, 'warn'); }
+      }
+    });
 
     const listEl = $('#edRectList', headBlock);
     const fillList = (q) => {
@@ -9010,7 +9118,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       S.editorSearch = e.target.value;
       fillList(S.editorSearch);
     });
-    $('#edRailSaveBtn', headBlock)?.addEventListener('click', () => saveEditorMapToAccount());
+    $('#edRailSaveBtn', headBlock)?.addEventListener('click', openSaveMapModal);
     $('#edRailDlBtn', headBlock)?.addEventListener('click', exportEditorMapFile);
     $('#edRailMyMapsBtn', headBlock)?.addEventListener('click', openSavedMapsModal);
     $('#edAddCountryBtn', headBlock).addEventListener('click', editorAddCountry);
@@ -9362,10 +9470,10 @@ create policy "Public insert community_maps" on public.community_maps for insert
     loadAccountSession();
     $('#edAccountBtn')?.addEventListener('click', () => openAccountModal());
     $('#commAccountBtn')?.addEventListener('click', () => openAccountModal());
-    $('#edMapName')?.addEventListener('input', (e) => { S.customMapMeta.name = e.target.value; });
+    $('#edMapName')?.addEventListener('input', (e) => setEditorMapName(e.target.value, e.target));
     $('#edAuthorName')?.addEventListener('input', (e) => { S.customMapMeta.author = e.target.value; });
     $('#edPaintLockBtn')?.addEventListener('click', () => setEditorPaintLock(!S.editorPaintLock));
-    $('#edSaveBtn')?.addEventListener('click', () => saveEditorMapToAccount());
+    $('#edSaveBtn')?.addEventListener('click', openSaveMapModal);
     $('#edMyMapsBtn')?.addEventListener('click', openSavedMapsModal);
     $('#edImportBtn')?.addEventListener('click', () => $('#edFileInput')?.click());
     $('#edFileInput')?.addEventListener('change', (e) => {
