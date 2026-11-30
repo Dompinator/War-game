@@ -50,7 +50,10 @@
     warProdPenalty: 20, // -20% productivity when declaring war
     tradeBoatCost: 20,
     tradeBoatSpeed: 0.52, // slower than navy warships (0.95)
-    tradeReward: 10, // resources awarded per completed round trip (there and back)
+    tradeReward: 10, // reference resources awarded per round trip at USA <-> Venezuela distance
+    tradeRefDeg: 28, // great-circle degrees between Venezuela and US coast (= 10 resources baseline)
+    tradeMinReward: 1.5, // minimum payout for ultra-short coastal hops
+    tradeMaxReward: 60, // cap for extreme trans-oceanic voyages
     tradeBoatMaxHits: 3, // dies after 3 naval hits while at war
   };
 
@@ -356,9 +359,11 @@
       if (chosen.id !== 'none') {
         pushLog(`World Event: ${chosen.name} — ${chosen.desc}`, chosen.id === 'economy_crisis' ? 'war' : 'diplo');
         toast(`World Event: ${chosen.name} (${chosen.desc})`, chosen.id === 'economy_crisis' ? 'warn' : 'turn');
+        recordReplayAction('event', '', `World Event: ${chosen.name} — ${chosen.desc}`, { forceFrame: true });
       } else if (prevId && prevId !== 'none') {
         pushLog(`World Event ended — normal conditions restored`, 'gain');
         toast('World Event ended: None', 'ok');
+        recordReplayAction('event', '', 'World Event ended — normal conditions restored', { forceFrame: true });
       }
       if (prevId === 'economy_crisis' || chosen.id === 'economy_crisis' || prevId === 'trading_crisis' || chosen.id === 'trading_crisis') {
         renderRail();
@@ -722,6 +727,10 @@
     }
     S.startedAt = Date.now() - (Number(state.tick) || 0) * 1000;
     S.phase = "play";
+    if (first || !REC.active || REC.active.mode !== 'multiplayer') {
+      initReplaySession('multiplayer');
+    }
+    recordMultiplayerDiff(state);
     if (first || mapChanged) { recomputeNeighbours(); paint(); }
     else if (relationsChanged) { rebuildOutlines(); renderAssets(); }
     else if (buildingsChanged) renderAssets();
@@ -747,6 +756,14 @@
   async function refreshMultiplayerLobby() {
     mpLastLobbyAt = Date.now();
     const lobby = await mpRequest("lobby");
+    for (const p of (lobby.players || [])) {
+      if (p.nation_id && p.display_name) {
+        REC.playerNames[p.nation_id] = p.display_name;
+        if (REC.active && REC.active.mode === 'multiplayer') {
+          REC.active.playerNames[p.nation_id] = p.display_name;
+        }
+      }
+    }
     updateLobby((lobby.players || []).map(p => ({ id: p.user_id || p.display_name, host: p.role === "host", name: p.display_name, cid: p.nation_id })));
     return lobby;
   }
@@ -1286,6 +1303,7 @@
     if (id === 'factory6') S.research6 = true;
     SFX.research();
     pushLog(`Researched: ${node.name}`, 'gain');
+    recordReplayAction('research', S.player, `${actorLabelForReplay(S.player)} researched ${node.name}`);
     toast(`${node.name} unlocked!`, 'ok');
     renderHUD();
     renderRail();
@@ -1341,6 +1359,7 @@
   }
   function setRel(a, b, val) {
     if (!a || !b || a === b) return;
+    const prevRel = getRel(a, b);
     if (S.multiplayer && (a === S.player || b === S.player)) {
       const targetNation = a === S.player ? b : a;
       mpRequest("command", { type: "set_relation", payload: { targetNation, relation: val } })
@@ -1350,6 +1369,15 @@
     S.pairRel.set(relKey(a, b), val);
     if (a === S.player) S.rel.set(b, val);
     else if (b === S.player) S.rel.set(a, val);
+    if (!S.multiplayer && prevRel !== val) {
+      if (val === 'war') {
+        recordReplayAction('war', a, `War declared: ${actorLabelForReplay(a)} vs ${actorLabelForReplay(b)}`, { targetCid: b, chapter: true });
+      } else if (val === 'ally') {
+        recordReplayAction('ally', a, `Alliance formed: ${actorLabelForReplay(a)} & ${actorLabelForReplay(b)}`, { targetCid: b });
+      } else if (prevRel === 'war' && val === 'neutral') {
+        recordReplayAction('peace', a, `Peace treaty signed: ${actorLabelForReplay(a)} & ${actorLabelForReplay(b)}`, { targetCid: b, chapter: true });
+      }
+    }
     const other = a === S.player ? b : b === S.player ? a : null;
     if (other) {
       if (val === 'war') {
@@ -1990,12 +2018,14 @@
   }
 
   function isVisibleNation(cid) {
+    if (S.phase === 'replay') return !!cid;
     if (S.phase !== 'play' || !S.player || !cid) return false;
     return cid === S.player || S.neighbours.has(cid) || getRel(S.player, cid) === 'war';
   }
 
   function isAssetVisible(asset) {
     if (!asset) return false;
+    if (S.phase === 'replay') return true;
     if (isVisibleNation(asset.cid)) return true;
     const p = buildingProv(asset);
     return !!(p && isVisibleNation(p.owner));
@@ -2003,7 +2033,7 @@
 
   function renderCities() {
     cityG.textContent = '';
-    if (S.phase !== 'play') return;
+    if (S.phase !== 'play' && S.phase !== 'replay') return;
     for (const c of S.cities) {
       if (!isAssetVisible(c)) continue;
       const st = buildingState(c);
@@ -2013,14 +2043,14 @@
       g.append(sEl('circle', { class: 'halo', r: '9.5' }));
       g.append(sEl('circle', { class: 'dot', r: '4.4' }));
       g.append(sEl('path', { class: 'cap', d: 'M-7 -11 h6.4 l-2 3.2 2 3.2 h-6.4 z' }));
-      g.addEventListener('click', (e) => { e.stopPropagation(); openCity(c); });
+      g.addEventListener('click', (e) => { e.stopPropagation(); if (S.phase === 'play') openCity(c); });
       cityG.appendChild(g);
     }
   }
 
   function renderFactories() {
     factG.textContent = '';
-    if (S.phase !== 'play') return;
+    if (S.phase !== 'play' && S.phase !== 'replay') return;
     for (const f of S.factories) {
       if (!isAssetVisible(f)) continue;
       const st = buildingState(f);
@@ -2031,14 +2061,14 @@
       const lvl = sEl('text', { class: 'lvl', x: '0', y: '-11.6' });
       lvl.textContent = `L${f.level}`;
       g.append(lvl);
-      g.addEventListener('click', (e) => { e.stopPropagation(); openFactory(f); });
+      g.addEventListener('click', (e) => { e.stopPropagation(); if (S.phase === 'play') openFactory(f); });
       factG.appendChild(g);
     }
   }
 
   function renderDocks() {
     dockG.textContent = '';
-    if (S.phase !== 'play') return;
+    if (S.phase !== 'play' && S.phase !== 'replay') return;
     for (const d of S.docks) {
       if (!isAssetVisible(d)) continue;
       const st = buildingState(d);
@@ -2049,7 +2079,7 @@
         class: 'anchor',
         d: 'M0 -4.2 v8.4 M-3 -1.8 h6 M-4.2 1.8 a4.2 4.2 0 0 0 8.4 0',
       }));
-      g.addEventListener('click', (e) => { e.stopPropagation(); openDock(d); });
+      g.addEventListener('click', (e) => { e.stopPropagation(); if (S.phase === 'play') openDock(d); });
       dockG.appendChild(g);
     }
   }
@@ -2060,7 +2090,7 @@
 
   const armyNodes = new Map();
   function renderArmies() {
-    if (S.phase !== 'play') {
+    if (S.phase !== 'play' && S.phase !== 'replay') {
       armyG.textContent = '';
       armyNodes.clear();
       return;
@@ -2092,6 +2122,7 @@
         g.append(back, img, lvl, cnt);
         g.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (S.phase !== 'play') return;
           const cur = S.armies.find((q) => q.id === a.id);
           if (cur) selectArmy(cur);
         });
@@ -2117,7 +2148,7 @@
 
   const shipNodes = new Map();
   function renderShips() {
-    if (S.phase !== 'play') {
+    if (S.phase !== 'play' && S.phase !== 'replay') {
       shipG.textContent = '';
       shipNodes.clear();
       return;
@@ -2152,6 +2183,7 @@
         g.append(hull, img, cnt);
         g.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (S.phase !== 'play') return;
           const cur = S.ships.find((q) => q.id === sh.id);
           if (cur) selectShip(cur);
         });
@@ -2227,7 +2259,7 @@
 
   function renderUniversities() {
     uniG.textContent = '';
-    if (S.phase !== 'play') return;
+    if (S.phase !== 'play' && S.phase !== 'replay') return;
     for (const u of S.universities) {
       if (!isAssetVisible(u)) continue;
       const st = buildingState(u);
@@ -2238,14 +2270,14 @@
       const lvl = sEl('text', { class: 'lvl', x: '0', y: '-11.6' });
       lvl.textContent = `U${u.level}`;
       g.append(lvl);
-      g.addEventListener('click', (e) => { e.stopPropagation(); openUniversity(u); });
+      g.addEventListener('click', (e) => { e.stopPropagation(); if (S.phase === 'play') openUniversity(u); });
       uniG.appendChild(g);
     }
   }
 
   function renderAirbases() {
     airbaseG.textContent = '';
-    if (S.phase !== 'play') return;
+    if (S.phase !== 'play' && S.phase !== 'replay') return;
     for (const ab of S.airbases) {
       if (!isAssetVisible(ab)) continue;
       const st = buildingState(ab);
@@ -2256,7 +2288,7 @@
       const badge = sEl('text', { class: 'badge', x: '0', y: '-11.8' });
       badge.textContent = 'AIR';
       g.append(badge);
-      g.addEventListener('click', (e) => { e.stopPropagation(); openAirbase(ab); });
+      g.addEventListener('click', (e) => { e.stopPropagation(); if (S.phase === 'play') openAirbase(ab); });
       airbaseG.appendChild(g);
     }
   }
@@ -2267,7 +2299,7 @@
 
   const planeNodes = new Map();
   function renderPlanes() {
-    if (S.phase !== 'play') {
+    if (S.phase !== 'play' && S.phase !== 'replay') {
       planeG.textContent = '';
       planeNodes.clear();
       return;
@@ -2300,6 +2332,7 @@
         g.append(rotG, cnt);
         g.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (S.phase !== 'play') return;
           const cur = S.planes.find((q) => q.id === pl.id);
           if (cur) selectPlane(cur);
         });
@@ -2318,7 +2351,7 @@
 
   function renderMissiles() {
     missileG.textContent = '';
-    if (S.phase !== 'play') return;
+    if (S.phase !== 'play' && S.phase !== 'replay') return;
     const sc = (1 / S.k).toFixed(3);
     const now = performance.now();
     // Active flying nukes — ALWAYS VISIBLE TO EVERYONE (no fog of war)
@@ -2359,12 +2392,13 @@
   }
 
   function visibleTradeBoats() {
+    if (S.phase === 'replay') return S.tradeBoats;
     return S.tradeBoats.filter((tb) => isVisibleNation(tb.cid) || (tb.targetCityId && S.cities.some((c) => c.id === tb.targetCityId && isVisibleNation(c.cid))));
   }
 
   const tradeBoatNodes = new Map();
   function renderTradeBoats() {
-    if (S.phase !== 'play') {
+    if (S.phase !== 'play' && S.phase !== 'replay') {
       tradeG.textContent = '';
       tradeBoatNodes.clear();
       return;
@@ -2376,7 +2410,7 @@
     const vis = visibleTradeBoats();
     const drawnRoutes = new Set();
     for (const tb of vis) {
-      if (tb.cid !== S.player && tb.targetCityId) {
+      if (S.phase !== 'replay' && tb.cid !== S.player && tb.targetCityId) {
         const tgt = S.cities.find((c) => c.id === tb.targetCityId);
         if (!tgt || tgt.cid !== S.player) continue;
       }
@@ -2427,6 +2461,7 @@
         g.append(hull, cargo, img, hpTxt);
         g.addEventListener('click', (e) => {
           e.stopPropagation();
+          if (S.phase !== 'play') return;
           const cur = S.tradeBoats.find((q) => q.id === tb.id);
           if (cur) selectTradeBoat(cur);
         });
@@ -2652,6 +2687,7 @@
 
   /* ---------------- map interaction ---------------- */
   function onMapClick(e) {
+    if (S.phase === 'replay') return;
     if (S.phase === 'editor') {
       const ll = screenLL(e);
       const p = landAt(ll[0], ll[1]);
@@ -3018,6 +3054,7 @@
       S.docks.push(d);
       SFX.build();
       pushLog(`Dock built at ${snap.prov.name}`, 'gain');
+      recordReplayAction('build', S.player, `${actorLabelForReplay(S.player)} built Dock at ${snap.prov.name}`, { lon: d.lon, lat: d.lat });
       cancelBuild();
       paint(); renderHUD(); renderRail();
       openDock(d, true);
@@ -3073,6 +3110,7 @@
       resolveCityCoast(c);
       S.cities.push(c);
       pushLog(`${c.coastal ? 'Coastal city' : 'City'} founded: ${c.name}`, 'gain');
+      recordReplayAction('build', S.player, `${actorLabelForReplay(S.player)} founded ${c.coastal ? 'Coastal City' : 'City'} ${c.name}`, { lon: c.lon, lat: c.lat });
       cancelBuild();
       paint(); renderHUD(); renderRail();
       openCity(c, true);
@@ -3082,6 +3120,7 @@
       const u = { id: `u${S.seq++}`, cid: S.player, name: `${targetProv.name} University`, lon: placeLon, lat: placeLat, level: 1, active: true, acc: 0, provId: targetProv.pid };
       S.universities.push(u);
       pushLog(`University built in ${targetProv.name} (+1 RP/30s)`, 'gain');
+      recordReplayAction('build', S.player, `${actorLabelForReplay(S.player)} built ${u.name}`, { lon: u.lon, lat: u.lat });
       cancelBuild();
       paint(); renderHUD(); renderRail();
       openUniversity(u, true);
@@ -3091,6 +3130,7 @@
       const ab = { id: `ab${S.seq++}`, cid: S.player, name: `${targetProv.name} Airbase`, lon: placeLon, lat: placeLat, provId: targetProv.pid };
       S.airbases.push(ab);
       pushLog(`Airbase constructed in ${targetProv.name}`, 'gain');
+      recordReplayAction('build', S.player, `${actorLabelForReplay(S.player)} built ${ab.name}`, { lon: ab.lon, lat: ab.lat });
       cancelBuild();
       paint(); renderHUD(); renderRail();
       openAirbase(ab, true);
@@ -3099,6 +3139,7 @@
     const f = { id: `f${S.seq++}`, cid: S.player, name: `Factory ${myFacts().length + 1}`, lon: placeLon, lat: placeLat, level: 1, active: false, provId: targetProv.pid };
     S.factories.push(f);
     pushLog('Factory built — activate it to start production', 'gain');
+    recordReplayAction('build', S.player, `${actorLabelForReplay(S.player)} built ${f.name}`, { lon: f.lon, lat: f.lat });
     cancelBuild();
     paint(); renderHUD(); renderRail();
     openFactory(f, true);
@@ -3181,6 +3222,30 @@
     return ship;
   }
 
+  function geoDistDeg(lon1, lat1, lon2, lat2) {
+    const rad = Math.PI / 180;
+    const p1 = (lat1 || 0) * rad;
+    const p2 = (lat2 || 0) * rad;
+    const dl = ((lon2 || 0) - (lon1 || 0)) * rad;
+    const c = Math.sin(p1) * Math.sin(p2) + Math.cos(p1) * Math.cos(p2) * Math.cos(dl);
+    return Math.acos(Math.max(-1, Math.min(1, c))) / rad;
+  }
+
+  function tradeRouteBaseReward(homeCity, targetCity) {
+    if (!homeCity || !targetCity) return CONFIG.tradeReward;
+    const hc = resolveCityCoast(homeCity);
+    const tc = resolveCityCoast(targetCity);
+    const a = hc ? hc.sea : [homeCity.lon, homeCity.lat];
+    const b = tc ? tc.sea : [targetCity.lon, targetCity.lat];
+    const deg = geoDistDeg(a[0], a[1], b[0], b[1]);
+    const raw = CONFIG.tradeReward * (deg / (CONFIG.tradeRefDeg || 28));
+    return Math.round(clamp(raw, CONFIG.tradeMinReward || 1.5, CONFIG.tradeMaxReward || 60) * 10) / 10;
+  }
+
+  function tradeRoutePayout(homeCity, targetCity) {
+    return Math.round(tradeRouteBaseReward(homeCity, targetCity) * eventTradeMult() * 10) / 10;
+  }
+
   function eligibleTradeCities(homeCity) {
     if (!homeCity || !isCoastalCity(homeCity)) return [];
     return S.cities.filter((oc) => (
@@ -3220,10 +3285,12 @@
       }
     }
     city.tradeTargetId = targetCity ? targetCity.id : null;
+    const baseReward = targetCity ? tradeRouteBaseReward(city, targetCity) : CONFIG.tradeReward;
     const cityBoats = S.tradeBoats.filter((tb) => tb.homeCityId === city.id);
     const tc = targetCity ? resolveCityCoast(targetCity) : null;
     for (const tb of cityBoats) {
       tb.targetCityId = city.tradeTargetId;
+      tb.tripBaseReward = baseReward;
       if (targetCity && tc && (tb.leg === 'outbound' || tb.leg === 'paused')) {
         if (!routeTradeBoat(tb, tc, 'outbound')) {
           tb.leg = 'paused';
@@ -3232,10 +3299,16 @@
         }
       }
     }
-    if (targetCity && city.cid === S.player && !quiet) {
-      SFX.trade();
-      pushLog(`Trade route set: ${city.name} ↔ ${targetCity.name} (${nation(targetCity.cid).name})`, 'gain');
-      toast(`Trade route set to ${targetCity.name}${cityBoats.length ? ` — ${cityBoats.length} boat${cityBoats.length > 1 ? 's' : ''} rerouted` : ''}`, 'ok');
+    if (targetCity) {
+      const payout = tradeRoutePayout(city, targetCity);
+      if (city.cid === S.player && !quiet) {
+        SFX.trade();
+        pushLog(`Trade route set: ${city.name} ↔ ${targetCity.name} (${nation(targetCity.cid).name}, +${payout} res/trip)`, 'gain');
+        toast(`Trade route set to ${targetCity.name} (+${payout} res/trip)${cityBoats.length ? ` — ${cityBoats.length} boat${cityBoats.length > 1 ? 's' : ''} rerouted` : ''}`, 'ok');
+      }
+      if (typeof recordReplayAction === 'function') {
+        recordReplayAction('trade', city.cid, `${nation(city.cid)?.name || city.cid} set trade route: ${city.name} ↔ ${targetCity.name} (+${payout} res)`, { lon: city.lon, lat: city.lat, targetCid: targetCity.cid });
+      }
     }
     renderTradeBoats();
     renderRail();
@@ -3263,6 +3336,7 @@
       name: `${homeCity.name} Trader ${S.tradeBoats.filter((x) => x.homeCityId === homeCity.id).length + 1}`,
       homeCityId: homeCity.id,
       targetCityId: targetCity.id,
+      tripBaseReward: tradeRouteBaseReward(homeCity, targetCity),
       lon: slon,
       lat: slat,
       hp: CONFIG.tradeBoatMaxHits,
@@ -3300,7 +3374,8 @@
     const activeRouteTarget = tradePartners.find((oc) => oc.id === c.tradeTargetId) || null;
     if (c.tradeTargetId && !activeRouteTarget && canUse) c.tradeTargetId = null;
     const cityBoats = S.tradeBoats.filter((tb) => tb.homeCityId === c.id);
-    const tradeReward = Math.round(CONFIG.tradeReward * eventTradeMult() * 10) / 10;
+    const refTradeReward = Math.round(CONFIG.tradeReward * eventTradeMult() * 10) / 10;
+    const activeTradeReward = activeRouteTarget ? tradeRoutePayout(c, activeRouteTarget) : refTradeReward;
     const tradeBoatCost = effCost(CONFIG.tradeBoatCost);
     const recruitCost = effCost(CONFIG.recruitCost);
 
@@ -3322,16 +3397,19 @@
         <div class="city-trade-box">
           <div class="city-trade-head">
             <span>Trade Route</span>
-            <span>+${tradeReward} res / round trip</span>
+            <span>${activeRouteTarget ? `+${activeTradeReward} res / round trip` : `Distance-based (USA↔VEN = ${refTradeReward})`}</span>
           </div>
           <select id="cityTradeTarget">
             <option value="">${tradePartners.length ? '— Select an allied coastal city —' : '— No allied coastal cities available —'}</option>
-            ${tradePartners.map((oc) => `<option value="${esc(oc.id)}"${c.tradeTargetId === oc.id ? ' selected' : ''}>${esc(oc.name)} (${esc((nation(oc.cid) || {}).name || oc.cid)})</option>`).join('')}
+            ${tradePartners.map((oc) => {
+              const pay = tradeRoutePayout(c, oc);
+              return `<option value="${esc(oc.id)}"${c.tradeTargetId === oc.id ? ' selected' : ''}>${esc(oc.name)} (${esc((nation(oc.cid) || {}).name || oc.cid)}) · +${pay} res</option>`;
+            }).join('')}
           </select>
           <button type="button" class="btn btn-primary" id="cityTradeBoat" ${activeRouteTarget ? '' : 'disabled'}>Make Trading Boat · ${tradeBoatCost} res</button>
           <p class="city-trade-meta">${activeRouteTarget
-            ? `Active route to ${esc(activeRouteTarget.name)}. Boats travel automatically at slow speed (+${tradeReward} res per round trip) and sink in ${CONFIG.tradeBoatMaxHits} navy hits during war.`
-            : 'Select an allied coastal city trade route first before building Trading Boats.'}</p>
+            ? `Active route to ${esc(activeRouteTarget.name)}. Distance payout: +${activeTradeReward} res per round trip${eventTradeMult() < 1 ? ' (halved by Trading Crisis)' : ''}. Boats sink in ${CONFIG.tradeBoatMaxHits} navy hits during war.`
+            : `Payout scales with distance (USA ↔ Venezuela = ${refTradeReward} res). Closer routes pay less; distant routes pay more.`}</p>
         </div>` : `
         <div class="city-trade-box inland">
           <div class="city-trade-head"><span>Inland City</span><span>No sea access</span></div>
@@ -3393,7 +3471,10 @@
       const tb = spawnTradeBoat(c, targetCity);
       if (!tb) { S.res += boatCost; toast('Could not launch Trading Boat from this coast', 'warn'); return; }
       SFX.recruit();
-      pushLog(`Trading Boat launched from ${c.name} → ${targetCity.name}`, 'gain');
+      pushLog(`Trading Boat launched from ${c.name} → ${targetCity.name} (+${tradeRoutePayout(c, targetCity)} res/trip)`, 'gain');
+      if (typeof recordReplayAction === 'function') {
+        recordReplayAction('trade', c.cid, `${nation(c.cid)?.name || c.cid} launched Trading Boat (${c.name} → ${targetCity.name})`, { lon: tb.lon, lat: tb.lat, targetCid: targetCity.cid });
+      }
       fxGain(tb.lon, tb.lat, '+Trade Boat');
       renderHUD(); renderTradeBoats(); renderRail();
       openCity(c, fresh);
@@ -4055,6 +4136,7 @@
         return;
       }
       tb.targetCityId = targetCity.id;
+      tb.tripBaseReward = tradeRouteBaseReward(homeCity, targetCity);
       if (!routeTradeBoat(tb, homeCoast, 'inbound', now)) {
         tb.leg = 'paused';
         tb.moving = false;
@@ -4064,7 +4146,9 @@
     }
 
     // Inbound leg arrived home -> completed 1 round trip!
-    const reward = Math.round(CONFIG.tradeReward * eventTradeMult() * 10) / 10;
+    const paidTarget = tb.targetCityId ? S.cities.find((c) => c.id === tb.targetCityId) : null;
+    const baseReward = paidTarget ? tradeRouteBaseReward(homeCity, paidTarget) : (tb.tripBaseReward ?? CONFIG.tradeReward);
+    const reward = Math.round(baseReward * eventTradeMult() * 10) / 10;
     if (tb.cid === S.player) {
       S.res += reward;
       SFX.trade();
@@ -4079,6 +4163,7 @@
     const nextCoast = nextTarget ? resolveCityCoast(nextTarget) : null;
     if (nextTarget && nextCoast) {
       tb.targetCityId = nextTarget.id;
+      tb.tripBaseReward = tradeRouteBaseReward(homeCity, nextTarget);
       if (!routeTradeBoat(tb, nextCoast, 'outbound', now)) {
         tb.leg = 'paused';
         tb.moving = false;
@@ -4478,6 +4563,7 @@
     SFX.nukeLaunch();
     const targetName = p ? p.name : 'enemy territory';
     pushLog(`Nuke launched at ${targetName}!`, 'war');
+    recordReplayAction('nuke', nuke.cid, `${actorLabelForReplay(nuke.cid)} launched a nuclear missile at ${targetName}`, { chapter: true, lon: toLon, lat: toLat, targetCid: p ? p.owner : '' });
     toast(`Nuke launched at ${targetName}!`, 'warn');
     paint();
     renderHUD();
@@ -4526,6 +4612,7 @@
       if (deadArmyIds.size) wipedParts.push(`${deadArmyIds.size} ${deadArmyIds.size === 1 ? 'army' : 'armies'}`);
       const detail = wipedParts.length ? ` — wiped ${wipedParts.join(', ')}` : ' — territory scorched';
       pushLog(`Nuke detonated in ${p.name}${detail}`, 'war');
+      recordReplayAction('nuke', m.cid, `Nuclear detonation in ${p.name}${detail}`, { chapter: true, lon: m.toLon, lat: m.toLat, targetCid: p.owner || '' });
       toast(`Nuke hit ${p.name}${detail}`, 'warn');
     }
     fxGain(m.toLon, m.toLat, 'NUKE HIT!', true);
@@ -4967,6 +5054,9 @@
       toast(`${p.name} lost`, 'warn');
     }
     renderHUD();
+    if (!S.multiplayer) {
+      recordReplayAction('capture', cid, `${actorLabelForReplay(cid)} captured ${p.name}${from ? ` from ${actorLabelForReplay(fromId)}` : ''}`, { lon: p.center[0], lat: p.center[1], targetCid: fromId || '' });
+    }
     if (from && ownedBy(from.id) === 0) { capitulate(from.id, cid); return; }
     if (S.railMode === 'nation' || S.railMode === 'home' || S.railMode === 'self') renderRail();
     if (S.multiplayer && S.isHost) broadcastState();
@@ -4978,6 +5068,13 @@
     const winner = nation(winnerId);
     if (!loser || !winner || loserId === winnerId) return;
     if (getRel(loserId, winnerId) === 'war') setRel(loserId, winnerId, 'neutral');
+    const capPt = S.provs.find((x) => x.owner === winnerId || x.cid === loserId)?.center;
+    recordReplayAction('capitulate', winnerId, `${actorLabelForReplay(loserId)} capitulated to ${actorLabelForReplay(winnerId)}`, {
+      chapter: true,
+      targetCid: loserId,
+      lon: capPt ? capPt[0] : null,
+      lat: capPt ? capPt[1] : null,
+    });
     if (loserId === S.player) {
       pushLog(`Your last territory has fallen to ${winner.name}`, 'war');
       toast('Your nation has been conquered — you can still watch the world', 'warn');
@@ -5561,6 +5658,9 @@
         pushLog(`${n.baseName} becomes ${n.name} (${IDEOLOGIES[ideo].label})`, 'diplo');
       }
     }
+    if (!S.multiplayer) {
+      recordReplayAction('ideology', cid, `${actorLabelForReplay(cid)} adopted ${IDEOLOGIES[ideo].label}`);
+    }
     paint();
     renderHUD();
     renderRail();
@@ -5571,6 +5671,10 @@
     body.textContent = '';
     if (S.phase === 'editor') {
       renderEditorRail(body);
+      return;
+    }
+    if (S.phase === 'replay') {
+      renderReplayRail(body);
       return;
     }
     if (S.phase !== 'play') return;
@@ -6138,7 +6242,9 @@
     const home = S.cities.find((c) => c.id === tb.homeCityId);
     const tgt = tb.targetCityId ? S.cities.find((c) => c.id === tb.targetCityId) : null;
     const hp = Math.max(0, Math.round((tb.hp ?? CONFIG.tradeBoatMaxHits) * 10) / 10);
-    const payout = Math.round(CONFIG.tradeReward * eventTradeMult() * 10) / 10;
+    const payout = home && tgt
+      ? tradeRoutePayout(home, tgt)
+      : Math.round((tb.tripBaseReward ?? CONFIG.tradeReward) * eventTradeMult() * 10) / 10;
     const box = el('section', 'rail-block sel-army');
     box.innerHTML = `
       <div class="rail-mode-bar">
@@ -6643,6 +6749,7 @@
         S.factories.push(f);
         facts.push(f);
         usableFacts.push(f);
+        recordReplayAction('build', cid, `${actorLabelForReplay(cid)} built ${f.name}`, { lon, lat });
         needPaint = true;
         acted = true;
       }
@@ -6670,6 +6777,7 @@
             S.cities.push(c);
             cities.push(c);
             usableCities.push(c);
+            recordReplayAction('build', cid, `${actorLabelForReplay(cid)} founded Coastal City ${c.name}`, { lon: c.lon, lat: c.lat });
             needPaint = true;
             acted = true;
           }
@@ -6686,6 +6794,7 @@
           S.cities.push(c);
           cities.push(c);
           usableCities.push(c);
+          recordReplayAction('build', cid, `${actorLabelForReplay(cid)} founded ${c.coastal ? 'Coastal City' : 'City'} ${c.name}`, { lon: c.lon, lat: c.lat });
           needPaint = true;
           acted = true;
         }
@@ -6705,6 +6814,7 @@
         S.universities.push(u);
         unis.push(u);
         usableUnis.push(u);
+        recordReplayAction('build', cid, `${actorLabelForReplay(cid)} built ${u.name}`, { lon, lat });
         needPaint = true;
         acted = true;
       }
@@ -6760,6 +6870,7 @@
           S.docks.push(d);
           docks.push(d);
           usableDocks.push(d);
+          recordReplayAction('build', cid, `${actorLabelForReplay(cid)} built ${d.name}`, { lon: d.lon, lat: d.lat });
           needPaint = true;
           acted = true;
         }
@@ -6789,6 +6900,7 @@
         S.airbases.push(ab);
         airbases.push(ab);
         usableAirbases.push(ab);
+        recordReplayAction('build', cid, `${actorLabelForReplay(cid)} built ${ab.name}`, { lon, lat });
         needPaint = true;
         acted = true;
       }
@@ -6826,8 +6938,10 @@
         if (!hcCoast) continue;
         const scored = partners.map((oc) => {
           const d = dist(hc.lon, hc.lat, oc.lon, oc.lat);
+          const pay = tradeRouteBaseReward(hc, oc);
           const playerBonus = oc.cid === S.player ? (alliedPlayer ? -65 : -25) : 0;
-          return { oc, score: d + playerBonus };
+          const valueScore = L.allOut ? (d - pay * 2.2) : (d - pay * 0.9);
+          return { oc, score: valueScore + playerBonus };
         }).sort((a, b) => a.score - b.score);
         for (const cand of scored.slice(0, L.allOut ? 5 : 3)) {
           const tcCoast = resolveCityCoast(cand.oc);
@@ -7345,6 +7459,7 @@
 
     const rIdeo = (IDEOLOGIES[rebelN.ideo] || IDEOLOGIES.nonaligned).label.toLowerCase();
     pushLog(`Rebellion! ${rebelN.name} (${rIdeo}) rises up in ${p.name} and declares war on you!`, 'war');
+    recordReplayAction('rebel', rebelCid, `${actorLabelForReplay(rebelCid)} rebelled in ${p.name} against ${actorLabelForReplay(S.player)}`, { chapter: true, targetCid: S.player, lon: city.lon, lat: city.lat });
     toast(`${rebelN.name} rebelled in ${p.name}!`, 'warn');
     pushAlert({
       cid: rebelCid,
@@ -7585,6 +7700,7 @@
     document.body.classList.remove('setup-open');
     pushLog(`You take command of ${nation(S.player).name}`, 'turn');
     pushLog('No factories are running — build one to start earning resources', 'turn');
+    initReplaySession('singleplayer');
     paint(); renderHUD(); renderRail(); renderAlerts(); renderWorldEventBanner(0);
     setHint('Build a factory for resources, then a city to raise troops', false);
   }
@@ -7722,6 +7838,7 @@
     document.body.classList.remove('setup-open');
     pushLog(`Multiplayer started — you control ${nation(S.player).name}`, 'turn');
     pushLog('Unclaimed nations are controlled by AI', 'turn');
+    initReplaySession('multiplayer');
     paint(); renderHUD(); renderRail(); renderAlerts(); renderWorldEventBanner(0);
     setHint('Build a factory for resources, then a city to raise troops', false);
   }
@@ -8179,6 +8296,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
     }
     renderAccountChrome();
+    if (typeof refreshReplayMenuUI === 'function') refreshReplayMenuUI();
   }
 
   async function loadAccountSession() {
@@ -8484,14 +8602,16 @@ create policy "Public insert community_maps" on public.community_maps for insert
         return;
       }
 
+      const replayMeta = getReplayMetaForAccount(currentAccount.id);
       card.innerHTML = `
         <header class="modal-head">
           <div><p class="eyebrow">Account</p><h3>${esc(currentAccount.username)}</h3></div>
           <button class="modal-x" data-close>×</button>
         </header>
-        <div class="acct-tabs">
-          <button type="button" class="fe-tab${tab === 'profile' ? ' active' : ''}" data-acct-tab="profile">Profile (PFP &amp; Bio)</button>
+        <div class="acct-tabs three">
+          <button type="button" class="fe-tab${tab === 'profile' ? ' active' : ''}" data-acct-tab="profile">Profile</button>
           <button type="button" class="fe-tab${tab === 'maps' ? ' active' : ''}" data-acct-tab="maps">Saved Maps (${getAccountSavedMaps().length})</button>
+          <button type="button" class="fe-tab${tab === 'replay' ? ' active' : ''}" data-acct-tab="replay">Latest Replay</button>
         </div>
         <div id="acctTabBody"></div>`;
 
@@ -8503,6 +8623,52 @@ create policy "Public insert community_maps" on public.community_maps for insert
       });
 
       const bodyEl = $('#acctTabBody', card);
+      if (tab === 'replay') {
+        if (!replayMeta) {
+          bodyEl.innerHTML = `
+            <div class="acct-replay-card">
+              <p class="empty" style="margin:6px 0;">No match replay saved to this account yet. Play a Singleplayer or Multiplayer match and your latest game will save here automatically.</p>
+              <div style="display:flex;justify-content:flex-end;">
+                <button type="button" class="btn btn-ghost" data-close>Close</button>
+              </div>
+            </div>`;
+          bindCloseBtns();
+          return;
+        }
+        const savedWhen = replayMeta.savedAt ? new Date(replayMeta.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+        bodyEl.innerHTML = `
+          <div class="acct-replay-card">
+            <div class="acct-saved-meta">
+              <strong>${esc(replayMeta.playerName || 'Commander')} · ${replayMeta.mode === 'multiplayer' ? 'Multiplayer' : 'Singleplayer'}</strong>
+              <span>Saved ${esc(savedWhen)}${replayMeta.customMapName ? ` · Map: ${esc(replayMeta.customMapName)}` : ''}</span>
+            </div>
+            <dl class="acct-replay-stats">
+              <div><dt>Duration</dt><dd>${fmtCountdown(replayMeta.durationSec || 0)}</dd></div>
+              <div><dt>Wars &amp; Chapters</dt><dd>${replayMeta.warCount || 0} wars</dd></div>
+              <div><dt>Logged Actions</dt><dd>${replayMeta.eventCount || 0}</dd></div>
+              <div><dt>Difficulty</dt><dd>${esc(replayMeta.difficulty || 'medium')}</dd></div>
+            </dl>
+            <p style="font-size:11.5px;color:var(--muted);line-height:1.45;">Only your latest match is kept on your account — starting a new game replaces this replay once play begins.</p>
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-danger" id="acctDeleteReplayBtn">Delete Replay</button>
+              <div style="display:flex;gap:8px;">
+                <button type="button" class="btn btn-ghost" data-close>Close</button>
+                <button type="button" class="btn btn-primary" id="acctWatchReplayBtn">Watch Replay</button>
+              </div>
+            </div>
+          </div>`;
+        $('#acctWatchReplayBtn', bodyEl).addEventListener('click', async () => {
+          closeModal();
+          await openLatestReplayForCurrentAccount();
+        });
+        $('#acctDeleteReplayBtn', bodyEl).addEventListener('click', async () => {
+          await deleteReplayForAccount(currentAccount.id);
+          toast('Saved replay deleted', 'warn');
+          renderBody();
+        });
+        bindCloseBtns();
+        return;
+      }
       if (tab === 'maps') {
         const listWrap = el('div', 'acct-saved-list');
         renderSavedMapsList(listWrap);
@@ -10767,6 +10933,1024 @@ create policy "Public insert community_maps" on public.community_maps for insert
     await fetchCommunityMaps();
   }
 
+  /* ---------------- Latest Game Replay Recorder & Player ---------------- */
+  const REPLAY_DB_NAME = 'aow_replays_v1';
+  const REPLAY_STORE = 'replays';
+  const REPLAY_META_KEY = 'aow_replay_meta_v1';
+
+  const REC = {
+    active: null,
+    committed: false,
+    hasMeaningfulAction: false,
+    lastFrameAt: -99,
+    lastSaveAt: 0,
+    saving: false,
+    playerNames: {},
+    prevProvs: [],
+    prevIdeo: new Map(),
+    prevBuildingsSig: '',
+    prevMpRels: new Map(),
+    prevMpBuildings: new Map(),
+    prevMpNukeIds: new Set(),
+    prevMpProvOwners: new Map(),
+  };
+
+  const REP = {
+    data: null,
+    playing: false,
+    speed: 1,
+    t: 0,
+    duration: 0,
+    lastRaf: 0,
+    rafId: 0,
+    appliedFrameIdx: -1,
+    checkpoints: [],
+    railTab: 'chapters', // 'chapters' | 'actions' | 'standings'
+    filterActor: 'all',
+    filterKind: 'all',
+    lastRailKey: '',
+  };
+
+  function activeReplayAccountId() {
+    return currentAccount ? currentAccount.id : 'guest';
+  }
+
+  function readReplayMetaMap() {
+    try { return JSON.parse(localStorage.getItem(REPLAY_META_KEY) || '{}') || {}; } catch { return {}; }
+  }
+
+  function writeReplayMetaMap(map) {
+    try { localStorage.setItem(REPLAY_META_KEY, JSON.stringify(map)); } catch {}
+  }
+
+  function getReplayMetaForAccount(accountId = activeReplayAccountId()) {
+    const map = readReplayMetaMap();
+    return map[accountId] || null;
+  }
+
+  function openReplayDB() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB unavailable')); return; }
+      const req = indexedDB.open(REPLAY_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(REPLAY_STORE)) db.createObjectStore(REPLAY_STORE, { keyPath: 'accountId' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Failed to open replay DB'));
+    });
+  }
+
+  async function saveReplayToStorage(accountId, replayObj) {
+    const metaMap = readReplayMetaMap();
+    const warCount = (replayObj.events || []).filter((e) => e.kind === 'war').length;
+    metaMap[accountId] = {
+      id: replayObj.id,
+      savedAt: replayObj.savedAt,
+      mode: replayObj.mode,
+      difficulty: replayObj.difficulty,
+      playerCid: replayObj.playerCid,
+      playerName: replayObj.playerName,
+      durationSec: replayObj.durationSec,
+      warCount,
+      eventCount: (replayObj.events || []).length,
+      customMapName: replayObj.init?.customMapActive ? (replayObj.init?.customMapMeta?.name || 'Custom Map') : '',
+    };
+    writeReplayMetaMap(metaMap);
+    try {
+      const db = await openReplayDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(REPLAY_STORE, 'readwrite');
+        tx.objectStore(REPLAY_STORE).put({ accountId, ...replayObj });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      try { localStorage.setItem(`aow_replay_fb_${accountId}`, JSON.stringify(replayObj)); } catch {}
+    }
+    refreshReplayMenuUI();
+  }
+
+  async function loadReplayForAccount(accountId = activeReplayAccountId()) {
+    try {
+      const db = await openReplayDB();
+      const res = await new Promise((resolve, reject) => {
+        const tx = db.transaction(REPLAY_STORE, 'readonly');
+        const req = tx.objectStore(REPLAY_STORE).get(accountId);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      if (res) return res;
+    } catch {}
+    try {
+      const raw = localStorage.getItem(`aow_replay_fb_${accountId}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function deleteReplayForAccount(accountId = activeReplayAccountId()) {
+    const metaMap = readReplayMetaMap();
+    delete metaMap[accountId];
+    writeReplayMetaMap(metaMap);
+    try {
+      const db = await openReplayDB();
+      await new Promise((resolve) => {
+        const tx = db.transaction(REPLAY_STORE, 'readwrite');
+        tx.objectStore(REPLAY_STORE).delete(accountId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {}
+    try { localStorage.removeItem(`aow_replay_fb_${accountId}`); } catch {}
+    refreshReplayMenuUI();
+  }
+
+  function refreshReplayMenuUI() {
+    const btn = $('#btnReplay');
+    const sub = $('#btnReplayMeta');
+    if (!btn || !sub) return;
+    const meta = getReplayMetaForAccount();
+    if (!meta) {
+      btn.disabled = true;
+      sub.textContent = currentAccount
+        ? `No replay saved on ${currentAccount.username} yet`
+        : 'Play a match to record your latest replay';
+      return;
+    }
+    btn.disabled = false;
+    const modeLabel = meta.mode === 'multiplayer' ? 'Multiplayer' : 'Singleplayer';
+    sub.textContent = `${meta.playerName || 'Match'} · ${modeLabel} · ${fmtCountdown(meta.durationSec || 0)} · ${meta.warCount || 0} wars`;
+  }
+
+  function round3(v) { return Math.round((Number(v) || 0) * 1000) / 1000; }
+
+  function packBuildingsSnapshot() {
+    const out = [];
+    for (const c of S.cities) out.push([c.id, 'city', c.cid, round3(c.lon), round3(c.lat), 1, 1, c.name || '', isCoastalCity(c) ? 1 : 0, c.tradeTargetId || '']);
+    for (const f of S.factories) out.push([f.id, 'factory', f.cid, round3(f.lon), round3(f.lat), f.level || 1, f.active ? 1 : 0, f.name || '', 0, '']);
+    for (const u of S.universities) out.push([u.id, 'university', u.cid, round3(u.lon), round3(u.lat), u.level || 1, u.active ? 1 : 0, u.name || '', 0, '']);
+    for (const d of S.docks) out.push([d.id, 'dock', d.cid, round3(d.lon), round3(d.lat), 1, 1, d.name || '', 1, '']);
+    for (const ab of S.airbases) out.push([ab.id, 'airbase', ab.cid, round3(ab.lon), round3(ab.lat), 1, 1, ab.name || '', 0, '']);
+    return out;
+  }
+
+  function packRelationsSnapshot() {
+    const wars = [];
+    const allies = [];
+    for (const [k, v] of S.pairRel) {
+      if (v === 'war') wars.push(k);
+      else if (v === 'ally') allies.push(k);
+    }
+    return { wars, allies };
+  }
+
+  function initReplaySession(mode = 'singleplayer') {
+    const playerNames = { ...REC.playerNames };
+    if (S.player && currentAccount?.username && !playerNames[S.player]) {
+      playerNames[S.player] = currentAccount.username;
+    }
+    const activeNations = [];
+    const activeIds = new Set(S.provs.map((p) => p.cid || p.owner).filter(Boolean));
+    for (const n of S.nations.values()) {
+      if (!activeIds.has(n.id) && n.id !== S.player) continue;
+      activeNations.push({
+        id: n.id,
+        name: n.name,
+        baseName: n.baseName || n.name,
+        cca2: n.cca2 || '',
+        color: n.color,
+        baseColor: n.baseColor || n.color,
+        ideoStart: n.ideoStart || n.ideo || 'nonaligned',
+        ideo: n.ideo || n.ideoStart || 'nonaligned',
+        capital: n.capital || '',
+        ...(n.customFlags && Object.keys(n.customFlags).length ? { customFlags: { ...n.customFlags } } : {}),
+        ...(n.customColors && Object.keys(n.customColors).length ? { customColors: { ...n.customColors } } : {}),
+        ...(n.customNames && Object.keys(n.customNames).length ? { customNames: { ...n.customNames } } : {}),
+      });
+    }
+    const provsInit = S.provs.map((p) => [p.cid || '', p.owner || '', p.annexed ? 1 : 0, p.takenFrom || '']);
+    REC.prevProvs = provsInit.map((r) => r.slice());
+    REC.prevIdeo = new Map();
+    for (const n of S.nations.values()) REC.prevIdeo.set(n.id, n.ideo || 'nonaligned');
+    REC.prevBuildingsSig = '';
+    REC.prevMpRels = new Map(S.pairRel);
+    REC.prevMpBuildings = new Map();
+    REC.prevMpNukeIds = new Set(S.nukes.map((x) => x.id));
+    REC.prevMpProvOwners = new Map(S.provs.map((p) => [p.pid, p.owner || '']));
+
+    const pNation = S.player ? nation(S.player) : null;
+    REC.active = {
+      version: 1,
+      id: `rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      ownerAccountId: activeReplayAccountId(),
+      savedAt: new Date().toISOString(),
+      mode,
+      difficulty: S.difficulty || 'medium',
+      playerCid: S.player || '',
+      playerName: pNation ? pNation.name : (S.player || 'Match'),
+      playerNames,
+      durationSec: 0,
+      init: {
+        customMapActive: !!S.customMapActive,
+        customMapMeta: S.customMapMeta ? { ...S.customMapMeta } : { name: 'World', author: 'Atlas of War' },
+        nations: activeNations,
+        provs: provsInit,
+      },
+      frames: [],
+      events: [],
+    };
+    REC.committed = false;
+    REC.hasMeaningfulAction = false;
+    REC.lastFrameAt = -99;
+    REC.lastSaveAt = 0;
+
+    recordReplayAction('start', S.player || '', `${mode === 'multiplayer' ? 'Multiplayer' : 'Singleplayer'} match began (${pNation ? pNation.name : 'World'})`, { chapter: false, forceFrame: true });
+    captureReplayKeyframe(0, true);
+  }
+
+  function actorLabelForReplay(cid) {
+    if (!cid) return 'World';
+    const n = nation(cid);
+    const nName = n ? n.name : cid;
+    const pName = REC.active?.playerNames?.[cid];
+    return pName ? `${pName} (${nName})` : nName;
+  }
+
+  function recordReplayAction(kind, actorCid, text, opts = {}) {
+    if (S.phase !== 'play' || !REC.active) return;
+    const t = Math.max(0, Math.round(((Date.now() - (S.startedAt || Date.now())) / 1000) * 10) / 10);
+    const isChapter = !!(opts.chapter || kind === 'war' || kind === 'peace' || kind === 'capitulate' || kind === 'nuke');
+    const ev = {
+      id: `e${REC.active.events.length + 1}`,
+      t,
+      kind,
+      actorCid: actorCid || '',
+      actorName: actorCid ? (nation(actorCid)?.name || actorCid) : 'World',
+      playerName: (actorCid && REC.active.playerNames?.[actorCid]) || '',
+      targetCid: opts.targetCid || '',
+      lon: Number.isFinite(opts.lon) ? round3(opts.lon) : null,
+      lat: Number.isFinite(opts.lat) ? round3(opts.lat) : null,
+      text: String(text || ''),
+      chapter: isChapter,
+    };
+    REC.active.events.push(ev);
+    if (REC.active.events.length > 2600) {
+      const idx = REC.active.events.findIndex((x) => !x.chapter);
+      if (idx >= 0) REC.active.events.splice(idx, 1);
+      else REC.active.events.shift();
+    }
+    if (kind !== 'start' && kind !== 'event') REC.hasMeaningfulAction = true;
+    REC.active.durationSec = Math.max(REC.active.durationSec || 0, t);
+    if (opts.forceFrame || isChapter) {
+      captureReplayKeyframe(t, true);
+    }
+    if (isChapter) flushReplaySave(true);
+  }
+
+  function captureReplayKeyframe(tSec, force = false) {
+    if (S.phase !== 'play' || !REC.active) return;
+    const t = Math.max(0, Math.round(tSec * 10) / 10);
+    const baseGap = REC.active.frames.length > 900 ? 6.0 : REC.active.frames.length > 450 ? 4.5 : 3.0;
+    const minGap = force ? 0.65 : baseGap;
+    if (t - REC.lastFrameAt < minGap && REC.active.frames.length > 0) return;
+    REC.lastFrameAt = t;
+
+    const provDiff = [];
+    for (let i = 0; i < S.provs.length; i++) {
+      const p = S.provs[i];
+      const cid = p.cid || '';
+      const owner = p.owner || '';
+      const ann = p.annexed ? 1 : 0;
+      const tf = p.takenFrom || '';
+      const prev = REC.prevProvs[i];
+      if (!prev || prev[0] !== cid || prev[1] !== owner || prev[2] !== ann || prev[3] !== tf) {
+        provDiff.push([i, cid, owner, ann, tf]);
+        REC.prevProvs[i] = [cid, owner, ann, tf];
+      }
+    }
+
+    const ideoDiff = [];
+    for (const n of S.nations.values()) {
+      const ideo = n.ideo || 'nonaligned';
+      if (REC.prevIdeo.get(n.id) !== ideo) {
+        ideoDiff.push([n.id, ideo]);
+        REC.prevIdeo.set(n.id, ideo);
+      }
+    }
+
+    const bList = packBuildingsSnapshot();
+    const bSig = JSON.stringify(bList);
+    let buildings = null;
+    if (bSig !== REC.prevBuildingsSig) {
+      REC.prevBuildingsSig = bSig;
+      buildings = bList;
+    }
+
+    const rels = packRelationsSnapshot();
+    const armies = S.armies.map((a) => [a.id, a.cid, round3(a.lon), round3(a.lat), Math.round(a.inf || 0), a.lvl || 1, a.battling ? 1 : 0]);
+    const ships = S.ships.map((sh) => [sh.id, sh.cid, round3(sh.lon), round3(sh.lat), Math.round(sh.cargo?.inf || 0), sh.battling ? 1 : 0]);
+    const tradeBoats = S.tradeBoats.map((tb) => [tb.id, tb.cid, round3(tb.lon), round3(tb.lat), tb.leg || 'outbound', Math.round((tb.hp ?? CONFIG.tradeBoatMaxHits) * 10) / 10, tb.homeCityId || '', tb.targetCityId || '']);
+    const planes = S.planes.map((pl) => [pl.id, pl.cid, pl.kind === 'fighter' ? 'f' : 'j', round3(pl.lon), round3(pl.lat), Math.round(pl.hp || 0), Math.round(pl.heading || 0)]);
+    const missiles = S.missiles.map((m) => [m.id, m.cid, round3(m.fromLon), round3(m.fromLat), round3(m.toLon), round3(m.toLat), round3(m.lon), round3(m.lat)]);
+
+    REC.active.frames.push({
+      t,
+      provDiff,
+      ideoDiff,
+      buildings,
+      wars: rels.wars,
+      allies: rels.allies,
+      armies,
+      ships,
+      tradeBoats,
+      planes,
+      missiles,
+      we: S.worldEvent && S.worldEvent.id !== 'none' ? S.worldEvent.id : '',
+    });
+    REC.active.durationSec = Math.max(REC.active.durationSec || 0, t);
+  }
+
+  function flushReplaySave(force = false) {
+    if (!REC.active || REC.saving) return;
+    const elapsed = Math.max(REC.active.durationSec || 0, (Date.now() - (S.startedAt || Date.now())) / 1000);
+    if (!REC.committed && elapsed < 5 && !REC.hasMeaningfulAction) return;
+    REC.committed = true;
+    const now = Date.now();
+    if (!force && now - REC.lastSaveAt < 8000) return;
+    REC.lastSaveAt = now;
+    REC.active.savedAt = new Date().toISOString();
+    REC.active.durationSec = Math.max(REC.active.durationSec || 0, Math.round(elapsed * 10) / 10);
+    REC.saving = true;
+    const accountId = REC.active.ownerAccountId || activeReplayAccountId();
+    const snapshot = { ...REC.active };
+    saveReplayToStorage(accountId, snapshot).finally(() => { REC.saving = false; });
+  }
+
+  function recordReplayTick(nowSec) {
+    if (S.phase !== 'play' || !REC.active) return;
+    captureReplayKeyframe(nowSec, false);
+    flushReplaySave(false);
+  }
+
+  function recordMultiplayerDiff(state) {
+    if (S.phase !== 'play' || !REC.active) return;
+    const tSec = Math.max(0, Number(state.tick) || (Date.now() - S.startedAt) / 1000);
+    let important = false;
+
+    // 1. Relations diffs across ALL players and AI nations
+    const curRels = S.pairRel;
+    for (const [k, v] of curRels) {
+      const prev = REC.prevMpRels.get(k) || 'neutral';
+      if (prev === v) continue;
+      const [a, b] = k.split('|');
+      const aLbl = actorLabelForReplay(a);
+      const bLbl = actorLabelForReplay(b);
+      if (v === 'war') {
+        recordReplayAction('war', a, `War declared: ${aLbl} vs ${bLbl}`, { targetCid: b, chapter: true });
+        important = true;
+      } else if (v === 'ally') {
+        recordReplayAction('ally', a, `Alliance formed: ${aLbl} & ${bLbl}`, { targetCid: b });
+        important = true;
+      } else if (prev === 'war' && v === 'neutral') {
+        recordReplayAction('peace', a, `Peace treaty signed: ${aLbl} & ${bLbl}`, { targetCid: b, chapter: true });
+        important = true;
+      }
+    }
+    for (const [k, prev] of REC.prevMpRels) {
+      if (!curRels.has(k) && prev === 'war') {
+        const [a, b] = k.split('|');
+        recordReplayAction('peace', a, `Peace treaty signed: ${actorLabelForReplay(a)} & ${actorLabelForReplay(b)}`, { targetCid: b, chapter: true });
+        important = true;
+      }
+    }
+    REC.prevMpRels = new Map(curRels);
+
+    // 2. Buildings diffs across ALL players
+    const nextB = new Map();
+    for (const b of (state.buildings || [])) {
+      nextB.set(b.id, b);
+      const prev = REC.prevMpBuildings.get(b.id);
+      if (!prev && REC.prevMpBuildings.size > 0) {
+        recordReplayAction('build', b.nationId, `${actorLabelForReplay(b.nationId)} built ${b.kind} (${b.name || b.kind})`, { lon: b.lon, lat: b.lat });
+      } else if (prev && (b.level || 1) > (prev.level || 1)) {
+        recordReplayAction('build', b.nationId, `${actorLabelForReplay(b.nationId)} upgraded ${b.name || b.kind} to L${b.level}`, { lon: b.lon, lat: b.lat });
+      }
+    }
+    REC.prevMpBuildings = nextB;
+
+    // 3. Nukes launched
+    const nextNukes = new Set();
+    for (const nk of (state.nukes || [])) {
+      nextNukes.add(nk.id);
+    }
+    for (const prevId of REC.prevMpNukeIds) {
+      if (!nextNukes.has(prevId)) {
+        recordReplayAction('nuke', '', 'Nuclear warhead launched in multiplayer theater', { chapter: true });
+        important = true;
+      }
+    }
+    REC.prevMpNukeIds = nextNukes;
+
+    // 4. Province captures grouped by attacker -> defender
+    const capGroups = new Map();
+    for (const p of S.provs) {
+      const prevOwner = REC.prevMpProvOwners.get(p.pid);
+      const curOwner = p.owner || '';
+      if (prevOwner != null && prevOwner !== curOwner && curOwner) {
+        const key = `${curOwner}|${prevOwner}`;
+        const g = capGroups.get(key) || { to: curOwner, from: prevOwner, count: 0, lon: p.center[0], lat: p.center[1], name: p.name };
+        g.count++;
+        capGroups.set(key, g);
+      }
+      REC.prevMpProvOwners.set(p.pid, curOwner);
+    }
+    for (const g of capGroups.values()) {
+      const msg = g.count === 1
+        ? `${actorLabelForReplay(g.to)} captured ${g.name} from ${actorLabelForReplay(g.from)}`
+        : `${actorLabelForReplay(g.to)} captured ${g.count} territories from ${actorLabelForReplay(g.from)}`;
+      recordReplayAction('capture', g.to, msg, { targetCid: g.from, lon: g.lon, lat: g.lat });
+      important = true;
+    }
+
+    captureReplayKeyframe(tSec, important);
+    flushReplaySave(important);
+  }
+
+  /* ---------------- Replay Playback Engine ---------------- */
+  function buildReplayCheckpoints(data) {
+    const frames = data.frames || [];
+    const nProvs = S.provs.length;
+    const provs = (data.init?.provs || []).map((r) => r.slice());
+    const ideos = new Map();
+    for (const mn of (data.init?.nations || [])) ideos.set(mn.id, mn.ideo || mn.ideoStart || 'nonaligned');
+    let lastBuildings = frames[0]?.buildings || [];
+    const checkpoints = [];
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      if (f.provDiff) {
+        for (const [idx, cid, owner, ann, tf] of f.provDiff) {
+          if (idx >= 0 && idx < nProvs) provs[idx] = [cid, owner, ann, tf];
+        }
+      }
+      if (f.ideoDiff) {
+        for (const [nid, ideo] of f.ideoDiff) ideos.set(nid, ideo);
+      }
+      if (f.buildings) lastBuildings = f.buildings;
+      if (i % 25 === 0) {
+        checkpoints.push({
+          frameIdx: i,
+          provs: provs.map((r) => r.slice()),
+          ideos: new Map(ideos),
+          buildings: lastBuildings,
+        });
+      }
+    }
+    return checkpoints;
+  }
+
+  function applyReplayWorldAtFrame(frameIdx) {
+    const data = REP.data;
+    if (!data || !data.frames?.length) return;
+    const clampedIdx = clamp(frameIdx, 0, data.frames.length - 1);
+
+    // Find nearest checkpoint <= clampedIdx
+    let cp = REP.checkpoints[0];
+    for (const c of REP.checkpoints) {
+      if (c.frameIdx <= clampedIdx) cp = c;
+      else break;
+    }
+    let startIdx = 0;
+    const provArr = cp ? cp.provs.map((r) => r.slice()) : (data.init?.provs || []).map((r) => r.slice());
+    const ideoMap = cp ? new Map(cp.ideos) : new Map((data.init?.nations || []).map((n) => [n.id, n.ideo || 'nonaligned']));
+    let buildings = cp ? cp.buildings : (data.frames[0]?.buildings || []);
+    startIdx = cp ? cp.frameIdx : 0;
+
+    for (let i = startIdx; i <= clampedIdx; i++) {
+      const f = data.frames[i];
+      if (i > startIdx || !cp) {
+        if (f.provDiff) {
+          for (const [idx, cid, owner, ann, tf] of f.provDiff) {
+            if (idx >= 0 && idx < S.provs.length) provArr[idx] = [cid, owner, ann, tf];
+          }
+        }
+        if (f.ideoDiff) {
+          for (const [nid, ideo] of f.ideoDiff) ideoMap.set(nid, ideo);
+        }
+      }
+      if (f.buildings) buildings = f.buildings;
+    }
+
+    let mapChanged = false;
+    for (let i = 0; i < S.provs.length && i < provArr.length; i++) {
+      const p = S.provs[i];
+      const [cid, owner, ann, tf] = provArr[i];
+      const nextAnn = !!ann;
+      const nextTf = tf || null;
+      if (p.cid !== cid || p.owner !== owner || !!p.annexed !== nextAnn || (p.takenFrom || null) !== nextTf) {
+        p.cid = cid;
+        p.owner = owner;
+        p.annexed = nextAnn;
+        p.takenFrom = nextTf;
+        mapChanged = true;
+      }
+    }
+
+    for (const [id, ideo] of ideoMap) {
+      const n = nation(id);
+      if (n && n.ideo !== ideo) {
+        n.ideo = ideo;
+        n.name = nationNameForIdeo(n, ideo);
+        n.color = ideologyColor(n, ideo);
+        if (n.baseEl) {
+          n.baseEl.setAttribute('fill', n.color);
+          n.baseEl.setAttribute('stroke', n.color);
+        }
+        mapChanged = true;
+      }
+    }
+
+    // Apply buildings
+    S.cities = [];
+    S.factories = [];
+    S.universities = [];
+    S.docks = [];
+    S.airbases = [];
+    for (const b of (buildings || [])) {
+      const [id, kind, cid, lon, lat, lvl, active, name, coastal, tradeTargetId] = b;
+      const obj = { id, cid, lon, lat, level: lvl, active: !!active, name: name || kind, coastal: !!coastal, tradeTargetId: tradeTargetId || null };
+      if (kind === 'city') S.cities.push(obj);
+      else if (kind === 'factory') S.factories.push(obj);
+      else if (kind === 'university') S.universities.push(obj);
+      else if (kind === 'dock') S.docks.push(obj);
+      else if (kind === 'airbase') S.airbases.push(obj);
+    }
+
+    const f = data.frames[clampedIdx];
+    S.pairRel = new Map();
+    S.rel = new Map();
+    for (const k of (f.wars || [])) {
+      S.pairRel.set(k, 'war');
+      const [a, b] = k.split('|');
+      if (a === S.player) S.rel.set(b, 'war');
+      else if (b === S.player) S.rel.set(a, 'war');
+    }
+    for (const k of (f.allies || [])) {
+      S.pairRel.set(k, 'ally');
+      const [a, b] = k.split('|');
+      if (a === S.player) S.rel.set(b, 'ally');
+      else if (b === S.player) S.rel.set(a, 'ally');
+    }
+
+    if (mapChanged || REP.appliedFrameIdx < 0) {
+      recomputeNeighbours();
+      paint();
+    } else {
+      rebuildOutlines();
+      renderCities();
+      renderFactories();
+      renderUniversities();
+      renderDocks();
+      renderAirbases();
+    }
+    REP.appliedFrameIdx = clampedIdx;
+  }
+
+  function applyReplayAtTime(tSec, forceWorld = false) {
+    const data = REP.data;
+    if (!data || !data.frames?.length) return;
+    const frames = data.frames;
+    const maxT = Math.max(0.1, data.durationSec || frames[frames.length - 1].t || 0.1);
+    REP.t = clamp(tSec, 0, maxT);
+
+    // Find bracketing frame index
+    let idx = 0;
+    for (let i = 0; i < frames.length; i++) {
+      if (frames[i].t <= REP.t) idx = i;
+      else break;
+    }
+    if (forceWorld || idx !== REP.appliedFrameIdx) {
+      applyReplayWorldAtFrame(idx);
+    }
+
+    const f0 = frames[idx];
+    const f1 = frames[Math.min(frames.length - 1, idx + 1)];
+    const span = f1.t > f0.t ? (REP.t - f0.t) / (f1.t - f0.t) : 0;
+    const alpha = clamp(span, 0, 1);
+
+    const interpMap = (arr, idxId = 0) => new Map((arr || []).map((x) => [x[idxId], x]));
+    const a1 = interpMap(f1.armies);
+    S.armies = (f0.armies || []).map((r) => {
+      const nxt = a1.get(r[0]);
+      return {
+        id: r[0], cid: r[1],
+        lon: nxt ? r[2] + (nxt[2] - r[2]) * alpha : r[2],
+        lat: nxt ? r[3] + (nxt[3] - r[3]) * alpha : r[3],
+        inf: nxt ? Math.round(r[4] + (nxt[4] - r[4]) * alpha) : r[4],
+        lvl: r[5], battling: !!r[6],
+      };
+    });
+
+    const sh1 = interpMap(f1.ships);
+    S.ships = (f0.ships || []).map((r) => {
+      const nxt = sh1.get(r[0]);
+      const inf = nxt ? Math.round(r[4] + (nxt[4] - r[4]) * alpha) : r[4];
+      return {
+        id: r[0], cid: r[1],
+        lon: nxt ? r[2] + (nxt[2] - r[2]) * alpha : r[2],
+        lat: nxt ? r[3] + (nxt[3] - r[3]) * alpha : r[3],
+        cargo: inf > 0 ? { inf, lvl: 1 } : null,
+        battling: !!r[5],
+      };
+    });
+
+    const tb1 = interpMap(f1.tradeBoats);
+    S.tradeBoats = (f0.tradeBoats || []).map((r) => {
+      const nxt = tb1.get(r[0]);
+      return {
+        id: r[0], cid: r[1],
+        lon: nxt ? r[2] + (nxt[2] - r[2]) * alpha : r[2],
+        lat: nxt ? r[3] + (nxt[3] - r[3]) * alpha : r[3],
+        leg: r[4], hp: r[5], homeCityId: r[6], targetCityId: r[7],
+      };
+    });
+
+    const pl1 = interpMap(f1.planes);
+    S.planes = (f0.planes || []).map((r) => {
+      const nxt = pl1.get(r[0]);
+      return {
+        id: r[0], cid: r[1], kind: r[2] === 'f' ? 'fighter' : 'jet',
+        lon: nxt ? r[3] + (nxt[3] - r[3]) * alpha : r[3],
+        lat: nxt ? r[4] + (nxt[4] - r[4]) * alpha : r[4],
+        hp: r[5], heading: r[6],
+      };
+    });
+
+    const ms1 = interpMap(f1.missiles);
+    S.missiles = (f0.missiles || []).map((r) => {
+      const nxt = ms1.get(r[0]);
+      return {
+        id: r[0], cid: r[1],
+        fromLon: r[2], fromLat: r[3], toLon: r[4], toLat: r[5],
+        lon: nxt ? r[6] + (nxt[6] - r[6]) * alpha : r[6],
+        lat: nxt ? r[7] + (nxt[7] - r[7]) * alpha : r[7],
+      };
+    });
+
+    renderArmies();
+    renderShips();
+    renderTradeBoats();
+    renderPlanes();
+    renderMissiles();
+
+    // Sync Replay Bar UI
+    if ($('#replayTime')) $('#replayTime').textContent = `${fmtCountdown(REP.t)} / ${fmtCountdown(maxT)}`;
+    if ($('#replayScrub')) $('#replayScrub').value = String(Math.round((REP.t / maxT) * 1000));
+    const weObj = f0.we ? WORLD_EVENTS.find((w) => w.id === f0.we) : null;
+    if ($('#replayWorldEvent')) {
+      $('#replayWorldEvent').textContent = weObj ? `World Event: ${weObj.name} (${weObj.desc})` : 'World Event: None';
+    }
+    if ($('#turnStamp')) $('#turnStamp').textContent = fmtCountdown(REP.t);
+
+    // Update live rail summary/active event highlight cleanly
+    if (REP.railTab === 'standings' && Math.floor(REP.t) !== Math.floor(REP._lastStandingSec || -1)) {
+      REP._lastStandingSec = Math.floor(REP.t);
+      renderRail();
+    } else if (REP.railTab !== 'standings') {
+      const sec = Math.floor(REP.t);
+      if (sec !== REP._lastHighlightSec) {
+        REP._lastHighlightSec = sec;
+        const rows = document.querySelectorAll('.replay-ev-row[data-ev-t]');
+        let latestPast = null;
+        for (const r of rows) {
+          const et = Number(r.dataset.evT);
+          const isPast = et <= REP.t + 0.5;
+          r.classList.toggle('active', false);
+          if (isPast) latestPast = r;
+        }
+        if (latestPast) latestPast.classList.add('active');
+      }
+    }
+  }
+
+  function focusReplaySpot(lon, lat) {
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
+    const [x, y] = llXY(lon, lat);
+    const k = Math.max(S.k || 1, 2.6);
+    const tx = 500 - x * k;
+    const ty = 276 - y * k;
+    d3.select(mapSvg).transition().duration(380).call(S.zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(k));
+    const ring = sEl('circle', { class: 'replay-ping', cx: x.toFixed(2), cy: y.toFixed(2), r: (14 / k).toFixed(2) });
+    ghostG.appendChild(ring);
+    setTimeout(() => ring.remove(), 1150);
+  }
+
+  function renderReplayMarkers() {
+    const box = $('#replayMarkers');
+    const data = REP.data;
+    if (!box || !data) return;
+    box.textContent = '';
+    const maxT = Math.max(0.1, data.durationSec || 0.1);
+    const chapters = (data.events || []).filter((ev) => ev.chapter);
+    for (const ev of chapters.slice(0, 80)) {
+      const pct = clamp((ev.t / maxT) * 100, 0, 100);
+      const dot = el('button', `replay-marker ${ev.kind}`);
+      dot.type = 'button';
+      dot.style.left = `${pct.toFixed(2)}%`;
+      dot.title = `${fmtCountdown(ev.t)} · ${ev.text}`;
+      dot.addEventListener('click', (e) => {
+        e.stopPropagation();
+        applyReplayAtTime(Math.max(0, ev.t - 1.5), true);
+        if (ev.lon != null && ev.lat != null) focusReplaySpot(ev.lon, ev.lat);
+      });
+      box.appendChild(dot);
+    }
+  }
+
+  function renderReplayRail(body) {
+    const data = REP.data;
+    if (!data) return;
+
+    const head = el('section', 'rail-block');
+    head.innerHTML = `
+      <p class="eyebrow">Match Replay</p>
+      <div class="replay-rail-tabs">
+        <button type="button" class="btn btn-mini ${REP.railTab === 'chapters' ? 'btn-primary' : 'btn-ghost'}" data-rep-tab="chapters">Wars (${(data.events || []).filter((e) => e.chapter).length})</button>
+        <button type="button" class="btn btn-mini ${REP.railTab === 'actions' ? 'btn-primary' : 'btn-ghost'}" data-rep-tab="actions">Actions</button>
+        <button type="button" class="btn btn-mini ${REP.railTab === 'standings' ? 'btn-primary' : 'btn-ghost'}" data-rep-tab="standings">Standings</button>
+      </div>`;
+    head.querySelectorAll('[data-rep-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        REP.railTab = b.dataset.repTab;
+        renderRail();
+      });
+    });
+    body.appendChild(head);
+
+    if (REP.railTab === 'standings') {
+      const sec = el('section', 'rail-block');
+      sec.appendChild(el('p', 'eyebrow', `Standings at ${fmtCountdown(REP.t)}`));
+      const counts = new Map();
+      for (const p of S.provs) {
+        if (!p.owner) continue;
+        counts.set(p.owner, (counts.get(p.owner) || 0) + 1);
+      }
+      const list = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 18);
+      const wrap = el('div', 'asset-list');
+      for (const [cid, provCnt] of list) {
+        const n = nation(cid);
+        const pName = data.playerNames?.[cid];
+        const inf = S.armies.filter((a) => a.cid === cid).reduce((s, a) => s + (a.inf || 0), 0);
+        const row = el('button', 'asset-row');
+        row.innerHTML = `
+          <span class="ai flag" style="background-image:url('${nationFlagUrl(n, 40)}')"></span>
+          <span class="an">${esc(pName ? `${pName} (${n ? n.name : cid})` : (n ? n.name : cid))}</span>
+          <span class="av">${provCnt} prov · ${fmt(inf)} inf</span>`;
+        row.addEventListener('click', () => {
+          const cap = S.provs.find((p) => p.owner === cid && p.capital) || S.provs.find((p) => p.owner === cid);
+          if (cap) focusReplaySpot(cap.center[0], cap.center[1]);
+        });
+        wrap.appendChild(row);
+      }
+      sec.appendChild(wrap);
+
+      const warPairs = [];
+      for (const [k, v] of S.pairRel) {
+        if (v === 'war') warPairs.push(k.split('|'));
+      }
+      const wSec = el('section', 'rail-block');
+      wSec.appendChild(el('p', 'eyebrow', `Active Wars (${warPairs.length})`));
+      if (!warPairs.length) {
+        wSec.appendChild(el('p', 'empty', 'No active wars at this timestamp.'));
+      } else {
+        const wList = el('div', 'replay-ev-list');
+        for (const [a, b] of warPairs.slice(0, 20)) {
+          const row = el('div', 'replay-ev-row');
+          row.innerHTML = `<span class="replay-ev-text">${esc(nation(a)?.name || a)} vs ${esc(nation(b)?.name || b)}</span>`;
+          wList.appendChild(row);
+        }
+        wSec.appendChild(wList);
+      }
+      body.append(sec, wSec);
+      return;
+    }
+
+    const filterBox = el('section', 'rail-block');
+    const actors = new Map();
+    for (const ev of (data.events || [])) {
+      if (ev.actorCid) actors.set(ev.actorCid, ev.playerName ? `${ev.playerName} (${ev.actorName})` : ev.actorName);
+    }
+    const actorOpts = [...actors.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    filterBox.innerHTML = `
+      <div class="replay-filter-row">
+        <select id="repFilterActor" aria-label="Filter by player or nation">
+          <option value="all">All Players &amp; Nations</option>
+          ${actorOpts.map(([cid, label]) => `<option value="${esc(cid)}"${REP.filterActor === cid ? ' selected' : ''}>${esc(label)}</option>`).join('')}
+        </select>
+        ${REP.railTab === 'actions' ? `
+          <select id="repFilterKind" aria-label="Filter action type">
+            <option value="all"${REP.filterKind === 'all' ? ' selected' : ''}>All Actions</option>
+            <option value="war"${REP.filterKind === 'war' ? ' selected' : ''}>Wars</option>
+            <option value="capture"${REP.filterKind === 'capture' ? ' selected' : ''}>Captures</option>
+            <option value="build"${REP.filterKind === 'build' ? ' selected' : ''}>Builds</option>
+            <option value="trade"${REP.filterKind === 'trade' ? ' selected' : ''}>Trading</option>
+            <option value="nuke"${REP.filterKind === 'nuke' ? ' selected' : ''}>Nukes</option>
+          </select>` : ''}
+      </div>`;
+    $('#repFilterActor', filterBox)?.addEventListener('change', (e) => { REP.filterActor = e.target.value; renderRail(); });
+    $('#repFilterKind', filterBox)?.addEventListener('change', (e) => { REP.filterKind = e.target.value; renderRail(); });
+
+    let items = (data.events || []);
+    if (REP.railTab === 'chapters') items = items.filter((ev) => ev.chapter);
+    else if (REP.filterKind !== 'all') items = items.filter((ev) => ev.kind === REP.filterKind);
+    if (REP.filterActor !== 'all') items = items.filter((ev) => ev.actorCid === REP.filterActor || ev.targetCid === REP.filterActor);
+
+    const list = el('div', 'replay-ev-list');
+    if (!items.length) {
+      list.appendChild(el('p', 'empty', REP.railTab === 'chapters' ? 'No wars or major chapters recorded.' : 'No matching player actions.'));
+    } else {
+      for (const ev of items) {
+        const row = el('button', 'replay-ev-row');
+        row.type = 'button';
+        row.dataset.evT = String(ev.t);
+        if (ev.t <= REP.t + 0.5 && ev.t >= REP.t - 4) row.classList.add('active');
+        row.innerHTML = `
+          <div class="replay-ev-top">
+            <span class="replay-ev-kind ${esc(ev.kind)}">${esc(ev.kind)}</span>
+            <span>${fmtCountdown(ev.t)}</span>
+          </div>
+          <div class="replay-ev-text">${esc(ev.text)}</div>`;
+        row.addEventListener('click', () => {
+          applyReplayAtTime(Math.max(0, ev.t - 1.5), true);
+          if (ev.lon != null && ev.lat != null) focusReplaySpot(ev.lon, ev.lat);
+        });
+        list.appendChild(row);
+      }
+    }
+    filterBox.appendChild(list);
+    body.appendChild(filterBox);
+  }
+
+  function stepReplayLoop(now) {
+    if (S.phase !== 'replay' || !REP.playing || !REP.data) { REP.rafId = 0; return; }
+    const dt = Math.min(0.1, Math.max(0, (now - (REP.lastRaf || now)) / 1000));
+    REP.lastRaf = now;
+    const maxT = Math.max(0.1, REP.data.durationSec || 0.1);
+    const nextT = REP.t + dt * (REP.speed || 1);
+    if (nextT >= maxT) {
+      applyReplayAtTime(maxT);
+      REP.playing = false;
+      if ($('#replayPlayBtn')) $('#replayPlayBtn').textContent = 'Play';
+      REP.rafId = 0;
+      return;
+    }
+    applyReplayAtTime(nextT);
+    REP.rafId = requestAnimationFrame(stepReplayLoop);
+  }
+
+  function setReplayPlaying(play) {
+    if (S.phase !== 'replay' || !REP.data) return;
+    if (play && REP.t >= (REP.data.durationSec || 0) - 0.05) {
+      applyReplayAtTime(0, true);
+    }
+    REP.playing = !!play;
+    if ($('#replayPlayBtn')) $('#replayPlayBtn').textContent = REP.playing ? 'Pause' : 'Play';
+    if (REP.playing) {
+      REP.lastRaf = performance.now();
+      if (!REP.rafId) REP.rafId = requestAnimationFrame(stepReplayLoop);
+    } else if (REP.rafId) {
+      cancelAnimationFrame(REP.rafId);
+      REP.rafId = 0;
+    }
+  }
+
+  function enterReplayMode(data) {
+    if (!data || !data.frames?.length) {
+      toast('No replay frames found for this match', 'warn');
+      return;
+    }
+    mpLoopId++;
+    clearTimeout(mpPollTimer);
+    animRunning = false;
+
+    S.phase = 'replay';
+    S.multiplayer = false;
+    S.buildKind = null;
+    S.nukeMode = false;
+    S.giveTo = null;
+    S.selArmy = null;
+    S.selShip = null;
+    S.selTradeBoat = null;
+    S.selPlane = null;
+    S.selProv = null;
+    S.selNation = null;
+    S.player = data.playerCid || '';
+    S.customMapActive = !!data.init?.customMapActive;
+    S.customMapMeta = data.init?.customMapMeta ? { ...data.init.customMapMeta } : { name: 'World', author: 'Atlas of War' };
+
+    // Restore nations from replay init snapshot (preserves custom flags, names, ideology colors)
+    const oldBase = new Map();
+    for (const n of S.nations.values()) if (n.baseEl) oldBase.set(n.id, n.baseEl);
+    if (data.init?.nations?.length) {
+      S.nations.clear();
+      for (const mn of data.init.nations) {
+        const baseEl = oldBase.get(mn.id) || baseG?.querySelector(`path[data-cid="${mn.id}"]`) || null;
+        if (baseEl) {
+          baseEl.setAttribute('fill', mn.color);
+          baseEl.setAttribute('stroke', mn.color);
+        }
+        S.nations.set(mn.id, {
+          ...mn,
+          area: mn.area || 10,
+          baseEl,
+        });
+      }
+    }
+    ideoCache.clear();
+    ideoPending.clear();
+
+    document.body.classList.remove('menu-open', 'setup-open', 'editor-open', 'giving', 'nuke-mode');
+    document.body.classList.add('replay-mode');
+    $('#mainMenu').hidden = true;
+    $('#setup').hidden = true;
+    $('#multiMenu').hidden = true;
+    $('#communityMenu').hidden = true;
+    $('#difficultyMenu').hidden = true;
+    $('#editorHudBar').hidden = true;
+    $('#replayBar').hidden = false;
+
+    const pN = S.player ? nation(S.player) : null;
+    setFlag($('#flagImg'), $('#flagFallback'), pN?.cca2 || '', pN?.name || 'Replay', pN ? nationFlagUrl(pN, 80) : '');
+    if ($('#nationLine')) $('#nationLine').textContent = `Replay · ${data.mode === 'multiplayer' ? 'Multiplayer' : 'Singleplayer'}`;
+    if ($('#replayTitle')) $('#replayTitle').textContent = `${data.playerName || 'Match'} (${data.mode === 'multiplayer' ? 'Multiplayer' : `Singleplayer · ${data.difficulty || 'medium'}`})`;
+
+    REP.data = data;
+    REP.duration = Math.max(0.1, data.durationSec || data.frames[data.frames.length - 1]?.t || 0.1);
+    REP.t = 0;
+    REP.speed = 1;
+    REP.appliedFrameIdx = -1;
+    REP.railTab = 'chapters';
+    REP.filterActor = 'all';
+    REP.filterKind = 'all';
+    REP.checkpoints = buildReplayCheckpoints(data);
+
+    for (const b of document.querySelectorAll('.replay-spd-btn')) {
+      b.classList.toggle('active', Number(b.dataset.replaySpeed) === 1);
+    }
+
+    // Populate dispatch log with summary
+    S.log = (data.events || []).slice(-40).reverse().map((ev) => ({
+      text: `[${fmtCountdown(ev.t)}] ${ev.text}`,
+      cls: ev.kind === 'war' || ev.kind === 'nuke' ? 'war' : (ev.kind === 'peace' || ev.kind === 'ally' || ev.kind === 'trade' ? 'gain' : 'diplo'),
+    }));
+    renderLog();
+    renderReplayMarkers();
+    applyReplayAtTime(0, true);
+    renderRail();
+    setReplayPlaying(true);
+  }
+
+  function exitReplayMode() {
+    setReplayPlaying(false);
+    REP.data = null;
+    REP.checkpoints = [];
+    REP.appliedFrameIdx = -1;
+    document.body.classList.remove('replay-mode');
+    $('#replayBar').hidden = true;
+    S.cities = []; S.factories = []; S.universities = []; S.docks = []; S.airbases = [];
+    S.armies = []; S.ships = []; S.tradeBoats = []; S.planes = []; S.nukes = []; S.missiles = []; S.blasts = [];
+    S.player = null;
+    S.pick = null;
+    S.phase = 'setup';
+    resetToDefaultWorld();
+    renderHUD();
+    renderRail();
+    if ($('#flagFallback')) { $('#flagFallback').hidden = false; $('#flagFallback').textContent = 'AW'; }
+    if ($('#flagImg')) $('#flagImg').hidden = true;
+    if ($('#nationLine')) $('#nationLine').textContent = 'Choose a nation';
+    if ($('#turnStamp')) $('#turnStamp').textContent = 'Live';
+    document.body.classList.add('menu-open');
+    $('#mainMenu').hidden = false;
+    refreshReplayMenuUI();
+  }
+
+  async function openLatestReplayForCurrentAccount() {
+    const meta = getReplayMetaForAccount();
+    if (!meta) {
+      toast('Play a match first to save a replay to your account', 'warn');
+      return;
+    }
+    const data = await loadReplayForAccount();
+    if (!data) {
+      toast('Replay data could not be loaded', 'warn');
+      return;
+    }
+    enterReplayMode(data);
+  }
+
   /* ---------------- difficulty ---------------- */
   function syncWorldEventsToggle(val) {
     S.worldEventsEnabled = !!val;
@@ -10809,9 +11993,26 @@ create policy "Public insert community_maps" on public.community_maps for insert
     renderHUD();
     syncSoundButton();
     syncWorldEventsToggle(S.worldEventsEnabled);
+    refreshReplayMenuUI();
     $('#soundBtn')?.addEventListener('click', toggleSoundMute);
     $('#worldEventsOpt')?.addEventListener('change', (e) => syncWorldEventsToggle(e.target.checked));
     $('#setupWorldEventsOpt')?.addEventListener('change', (e) => syncWorldEventsToggle(e.target.checked));
+
+    $('#btnReplay')?.addEventListener('click', openLatestReplayForCurrentAccount);
+    $('#replayPlayBtn')?.addEventListener('click', () => setReplayPlaying(!REP.playing));
+    $('#replayExitBtn')?.addEventListener('click', exitReplayMode);
+    $('#replayScrub')?.addEventListener('input', (e) => {
+      if (S.phase !== 'replay' || !REP.data) return;
+      const frac = Number(e.target.value) / 1000;
+      applyReplayAtTime(frac * (REP.duration || 0.1));
+    });
+    document.querySelectorAll('.replay-spd-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        REP.speed = Number(b.dataset.replaySpeed) || 1;
+        document.querySelectorAll('.replay-spd-btn').forEach((x) => x.classList.toggle('active', x === b));
+      });
+    });
+    window.addEventListener('pagehide', () => { if (S.phase === 'play' && REC.active) flushReplaySave(true); });
 
     // Menu handlers
     $('#btnSingle').addEventListener('click', () => {
@@ -11061,6 +12262,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       }
       tickWorldEvents(nowSec);
       tickRebellions(nowSec);
+      recordReplayTick(nowSec);
       renderHUD();
       updateClock();
     }, 1000);
@@ -11080,6 +12282,8 @@ create policy "Public insert community_maps" on public.community_maps for insert
         startGame, selectNation, march, sailShip, orderMove, orderAttackArmy, orderAttackShip, orderAttackTradeBoat, orderEmbark,
         orderShipToLand, orderPlaneFly, orderAttackWithPlane, spawnPlane, toggleNukeMode, cancelNuke, launchNuke, onNukeImpact,
         isCoastalCity, eligibleTradeCities, setCityTradeRoute, spawnTradeBoat, selectTradeBoat,
+        geoDistDeg, tradeRouteBaseReward, tradeRoutePayout,
+        enterReplayMode, exitReplayMode, loadReplayForAccount, getReplayMetaForAccount,
         eventTradeMult, eventSpeedMult, eventCostMult, eventDamageMult, tickWorldEvents, rollNextWorldEvent, renderWorldEventBanner,
         toggleSoundMute, syncSoundButton,
         renderHUD, paint, selectArmy, selectShip, selectPlane, selectProvince, openNationRail, homeRail,

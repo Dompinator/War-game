@@ -121,6 +121,30 @@
         <button data-zoom="reset" title="Reset view">⌂</button>
       </div>
 
+      <div class="replay-bar" id="replayBar" hidden>
+        <div class="replay-bar-top">
+          <div class="replay-bar-meta">
+            <span class="replay-title" id="replayTitle">Match Replay</span>
+            <span class="replay-sub" id="replayWorldEvent">Normal conditions</span>
+          </div>
+          <div class="replay-controls">
+            <button type="button" class="btn btn-sm btn-primary" id="replayPlayBtn">Play</button>
+            <div class="replay-speeds" role="group" aria-label="Replay speed">
+              <button type="button" class="replay-spd-btn active" data-replay-speed="1">1x</button>
+              <button type="button" class="replay-spd-btn" data-replay-speed="2">2x</button>
+              <button type="button" class="replay-spd-btn" data-replay-speed="5">5x</button>
+              <button type="button" class="replay-spd-btn" data-replay-speed="10">10x</button>
+            </div>
+            <span class="replay-time" id="replayTime">0:00 / 0:00</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="replayExitBtn">Exit Replay</button>
+          </div>
+        </div>
+        <div class="replay-scrub-wrap">
+          <input type="range" id="replayScrub" min="0" max="1000" value="0" aria-label="Replay timeline" />
+          <div class="replay-markers" id="replayMarkers"></div>
+        </div>
+      </div>
+
       <div class="top-left-hud">
         <div class="world-event-pill" id="worldEventBanner" hidden>
           <span class="we-badge" id="weBadge">World Event</span>
@@ -173,6 +197,10 @@
         <button class="btn btn-primary btn-wide" id="btnMulti">Multiplayer</button>
         <button class="btn btn-ghost btn-wide" id="btnCommunity">Community</button>
         <button class="btn btn-ghost btn-wide" id="btnEditor">Map Editor</button>
+        <button class="btn btn-ghost btn-wide btn-replay-menu" id="btnReplay">
+          <span>Watch Latest Replay</span>
+          <small id="btnReplayMeta">No match recorded yet</small>
+        </button>
       </div>
     </div>
   </div>
