@@ -430,7 +430,7 @@
     worldEventLastActiveId: null,
     worldEventNoneStreak: 1,
     soundMuted: (() => { try { return localStorage.getItem('aow_sound_muted') === '1'; } catch { return false; } })(),
-    theme: (() => { try { const t = localStorage.getItem('aow_theme_v1'); return (t === 'hoi4' || t === 'realistic') ? t : 'classic'; } catch { return 'classic'; } })(),
+    theme: (() => { try { const t = localStorage.getItem('aow_theme_v1'); return (t === 'hoi4' || t === 'realistic' || t === 'antique' || t === 'arctic' || t === 'tactical') ? t : 'classic'; } catch { return 'classic'; } })(),
     log: [],
     projection: null,
     pathGen: null,
@@ -481,6 +481,9 @@
   const ownMaskCut = $('#ownMaskCut');
   const allyOutlinePath = $('#allyOutline');
   const allyMaskCut = $('#allyMaskCut');
+  const hoi4ClipDefs = $('#hoi4ClipDefs');
+  const hoi4HighlightLayer = $('#hoi4HighlightLayer');
+  const countryLabelsLayer = $('#countryLabels');
 
   const flagUrl = (cca2, w = 40) => (cca2 ? `https://flagcdn.com/w${w}/${cca2.toLowerCase()}.png` : '');
 
@@ -1736,16 +1739,221 @@
     }
   }
 
+  function rebuildHoi4Overlay(focusCid) {
+    if (!hoi4ClipDefs || !hoi4HighlightLayer || !countryLabelsLayer) return;
+    hoi4ClipDefs.textContent = '';
+    hoi4HighlightLayer.textContent = '';
+    countryLabelsLayer.textContent = '';
+    if (S.theme !== 'hoi4' || S.phase === 'editor') return;
+
+    const defsFrag = document.createDocumentFragment();
+    const hlFrag = document.createDocumentFragment();
+    const lblFrag = document.createDocumentFragment();
+
+    const landD = $('#worldLandClipPath')?.getAttribute('d') || '';
+    if (landD) {
+      hlFrag.appendChild(sEl('path', { d: landD, fill: '#1e242b' }));
+    }
+
+    const ownerProvs = new Map();
+    for (const p of S.provs) {
+      if (!p.owner || !p.d) continue;
+      let list = ownerProvs.get(p.owner);
+      if (!list) { list = []; ownerProvs.set(p.owner, list); }
+      list.push(p);
+    }
+
+    const ownerEdges = new Map();
+    for (const e of S.sharedEdges) {
+      if (!e.d) continue;
+      const oa = e.a?.owner || null;
+      const ob = e.b?.owner || null;
+      if (oa && oa !== ob) {
+        let arr = ownerEdges.get(oa);
+        if (!arr) { arr = []; ownerEdges.set(oa, arr); }
+        arr.push(e.d);
+      }
+      if (ob && ob !== oa) {
+        let arr = ownerEdges.get(ob);
+        if (!arr) { arr = []; ownerEdges.set(ob, arr); }
+        arr.push(e.d);
+      }
+    }
+
+    const relActive = S.phase === 'play' || S.phase === 'replay';
+    for (const [cid, provs] of ownerProvs) {
+      const n = nation(cid);
+      if (!n) continue;
+      const isOwn = !!(focusCid && cid === focusCid);
+      const isAlly = !!(focusCid && !isOwn && relActive && getRel(focusCid, cid) === 'ally');
+      const fillD = provs.map((p) => p.d).join('');
+      const edgeD = (ownerEdges.get(cid) || []).join('');
+      const clipId = `h4c_${cid}`;
+
+      const cp = sEl('clipPath', { id: clipId });
+      cp.appendChild(sEl('path', { d: fillD }));
+      defsFrag.appendChild(cp);
+
+      const g = sEl('g', { 'clip-path': `url(#${clipId})` });
+      if (isOwn) {
+        g.appendChild(sEl('path', { d: fillD, fill: '#282e35', 'fill-opacity': '0.92' }));
+        if (edgeD) {
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: '#d4a64a', 'stroke-width': '6.5',
+            'stroke-opacity': '0.24', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+          }));
+        }
+      } else if (isAlly) {
+        g.appendChild(sEl('path', { d: fillD, fill: '#222d29', 'fill-opacity': '0.9' }));
+        if (edgeD) {
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: '#5da668', 'stroke-width': '7.5',
+            'stroke-opacity': '0.32', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+          }));
+        }
+      } else {
+        g.appendChild(sEl('path', { d: fillD, fill: n.color, 'fill-opacity': '0.36' }));
+        if (edgeD) {
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: n.color, 'stroke-width': '11.5',
+            'stroke-opacity': '0.4', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+          }));
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: n.color, 'stroke-width': '5.5',
+            'stroke-opacity': '0.68', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+          }));
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: lighten(n.color, 0.28), 'stroke-width': '2.1',
+            'stroke-opacity': '0.92', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+          }));
+        }
+      }
+      hlFrag.appendChild(g);
+
+      // Country labels ONLY for other countries (never own country or alliances)
+      if (!isOwn && !isAlly) {
+        const provSet = new Set(provs);
+        const visited = new Set();
+        const ptsByProv = new Map();
+        for (const p of provs) {
+          const [px, py] = llXY(p.center[0], p.center[1]);
+          const b0 = llXY(p.bbox[0], p.bbox[3]);
+          const b1 = llXY(p.bbox[2], p.bbox[1]);
+          const pw = Math.max(0.4, Math.abs(b1[0] - b0[0]));
+          const ph = Math.max(0.4, Math.abs(b1[1] - b0[1]));
+          ptsByProv.set(p, {
+            px, py, pw, ph, area: pw * ph,
+            minX: Math.min(b0[0], b1[0]), maxX: Math.max(b0[0], b1[0]),
+            minY: Math.min(b0[1], b1[1]), maxY: Math.max(b0[1], b1[1]),
+          });
+        }
+        let bestComp = null;
+        let bestArea = -1;
+        for (const startP of provs) {
+          if (visited.has(startP)) continue;
+          const comp = [];
+          const q = [startP];
+          visited.add(startP);
+          let areaSum = 0;
+          while (q.length) {
+            const cur = q.pop();
+            comp.push(cur);
+            const curMeta = ptsByProv.get(cur);
+            areaSum += curMeta.area;
+            for (const ed of cur.edges) {
+              const nb = ed.a === cur ? ed.b : ed.a;
+              if (!nb || visited.has(nb) || !provSet.has(nb)) continue;
+              const nbMeta = ptsByProv.get(nb);
+              if (Math.abs(nbMeta.px - curMeta.px) > 120) continue; // skip antimeridian wrap
+              visited.add(nb);
+              q.push(nb);
+            }
+          }
+          if (areaSum > bestArea) {
+            bestArea = areaSum;
+            bestComp = comp;
+          }
+        }
+        if (bestComp && bestComp.length) {
+          let wSum = 0, cx = 0, cy = 0;
+          let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+          for (const p of bestComp) {
+            const m = ptsByProv.get(p);
+            wSum += m.area;
+            cx += m.px * m.area;
+            cy += m.py * m.area;
+            if (m.minX < minX) minX = m.minX;
+            if (m.maxX > maxX) maxX = m.maxX;
+            if (m.minY < minY) minY = m.minY;
+            if (m.maxY > maxY) maxY = m.maxY;
+          }
+          cx /= wSum;
+          cy /= wSum;
+
+          // Ensure label anchor sits near an actual owned province in the main cluster
+          let insideComp = false;
+          let nearestP = bestComp[0], nearestD = Infinity;
+          for (const p of bestComp) {
+            const m = ptsByProv.get(p);
+            const d2 = (m.px - cx) ** 2 + (m.py - cy) ** 2;
+            if (d2 < nearestD) { nearestD = d2; nearestP = p; }
+            if (cx >= m.minX && cx <= m.maxX && cy >= m.minY && cy <= m.maxY) insideComp = true;
+          }
+          if (!insideComp && nearestP) {
+            const nm = ptsByProv.get(nearestP);
+            cx = nm.px;
+            cy = nm.py;
+          }
+
+          let cxx = 0, cyy = 0, cxy = 0;
+          for (const p of bestComp) {
+            const m = ptsByProv.get(p);
+            const dx = m.px - cx, dy = m.py - cy;
+            cxx += m.area * dx * dx;
+            cyy += m.area * dy * dy;
+            cxy += m.area * dx * dy;
+          }
+          let ang = bestComp.length > 1 ? (0.5 * Math.atan2(2 * cxy, cxx - cyy) * 180) / Math.PI : 0;
+          if (!Number.isFinite(ang)) ang = 0;
+          ang = clamp(ang, -36, 36);
+
+          const labelText = String(n.name || '').toUpperCase();
+          const boxW = Math.max(0.5, maxX - minX);
+          const boxH = Math.max(0.5, maxY - minY);
+          const span = Math.hypot(boxW * Math.cos((ang * Math.PI) / 180), boxH * Math.sin((ang * Math.PI) / 180)) * 0.85 + Math.min(boxW, boxH) * 0.25;
+          if (labelText && span >= 2.2) {
+            const charCount = Math.max(4, labelText.length);
+            const fontSize = clamp(span / (charCount * 0.84), 1.45, 13.5);
+            const strokeW = Math.max(0.28, fontSize * 0.19);
+            const txt = sEl('text', {
+              class: 'country-label',
+              x: cx.toFixed(2),
+              y: cy.toFixed(2),
+              transform: Math.abs(ang) > 1.5 ? `rotate(${ang.toFixed(1)} ${cx.toFixed(2)} ${cy.toFixed(2)})` : '',
+              style: `font-size:${fontSize.toFixed(2)}px;stroke-width:${strokeW.toFixed(2)}px`,
+            });
+            txt.textContent = labelText;
+            lblFrag.appendChild(txt);
+          }
+        }
+      }
+    }
+
+    hoi4ClipDefs.appendChild(defsFrag);
+    hoi4HighlightLayer.appendChild(hlFrag);
+    countryLabelsLayer.appendChild(lblFrag);
+  }
+
   function rebuildOutlines() {
     if (!ownOutlinePath || !ownMaskCut || !allyOutlinePath || !allyMaskCut) return;
-    const focusCid = S.phase === 'play' ? S.player : S.pick;
+    const focusCid = S.phase === 'play' ? S.player : S.phase === 'replay' ? (REP.data?.player || null) : S.pick;
     const ownParts = [];
     const allyParts = [];
     if (focusCid) {
       for (const p of S.provs) {
         if (!p.d) continue;
         if (p.owner === focusCid) ownParts.push(p.d);
-        else if (S.phase === 'play' && getRel(focusCid, p.owner) === 'ally') allyParts.push(p.d);
+        else if ((S.phase === 'play' || S.phase === 'replay') && getRel(focusCid, p.owner) === 'ally') allyParts.push(p.d);
       }
     }
     const ownD = ownParts.join('');
@@ -1754,6 +1962,7 @@
     ownOutlinePath.setAttribute('d', ownD);
     allyMaskCut.setAttribute('d', allyD);
     allyOutlinePath.setAttribute('d', allyD);
+    rebuildHoi4Overlay(focusCid);
   }
 
   function rebuildBorders() {
@@ -8309,7 +8518,6 @@ create policy "Public insert community_maps" on public.community_maps for insert
       localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
     }
     renderAccountChrome();
-    if (acct?.theme) applyTheme(acct.theme, false);
     if (typeof refreshReplayMenuUI === 'function') refreshReplayMenuUI();
   }
 
@@ -12050,14 +12258,6 @@ create policy "Public insert community_maps" on public.community_maps for insert
     if (S.provs && S.provs.length) paint();
     if (persist) {
       try { localStorage.setItem(THEME_KEY, id); } catch {}
-      if (currentAccount) {
-        currentAccount.theme = id;
-        const store = readAccountsStore();
-        if (store[currentAccount.id]) {
-          store[currentAccount.id].theme = id;
-          writeAccountsStore(store);
-        }
-      }
     }
   }
 
@@ -12073,8 +12273,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       ? `<rect width="180" height="92" fill="#09243d"/>
          <image href="./src/assets/images/realistic_ocean_tex_1796045753987.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.72" style="mix-blend-mode:lighten"/>`
       : isHoi
-        ? `<rect width="180" height="92" fill="#172430"/>
-           <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.24" style="mix-blend-mode:overlay"/>`
+        ? `<rect width="180" height="92" fill="#1e2e40"/>`
         : isAnt
           ? `<rect width="180" height="92" fill="#cfb989"/>
              <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.76" style="mix-blend-mode:multiply"/>`
@@ -12086,34 +12285,45 @@ create policy "Public insert community_maps" on public.community_maps for insert
               : `<rect width="180" height="92" fill="#0a1517"/>`;
 
     const gridColor = isReal ? 'rgba(125,188,232,0.16)'
-      : isHoi ? 'rgba(130,158,182,0.18)'
+      : isHoi ? 'rgba(14,24,36,0.48)'
       : isAnt ? 'rgba(88,58,32,0.32)'
       : isArc ? 'rgba(164,218,252,0.18)'
       : isTac ? 'rgba(46,232,162,0.2)'
       : '#173034';
 
-    const c1 = isHoi ? '#4f6848' : isReal ? '#4a7a56' : isAnt ? '#8fa176' : isArc ? '#5f8a99' : isTac ? '#1a5a44' : '#3d705d';
-    const c2 = isHoi ? '#8a7340' : isReal ? '#8b7341' : isAnt ? '#c39758' : isArc ? '#7896b2' : isTac ? '#635328' : '#8e6d37';
-    const c3 = isHoi ? '#783c3b' : isReal ? '#874c45' : isAnt ? '#a35d4c' : isArc ? '#8e6274' : isTac ? '#642c33' : '#834541';
+    const c1 = isHoi ? '#252b32' : isReal ? '#4a7a56' : isAnt ? '#8fa176' : isArc ? '#5f8a99' : isTac ? '#1a5a44' : '#3d705d';
+    const c2 = isHoi ? '#9e5d7a' : isReal ? '#8b7341' : isAnt ? '#c39758' : isArc ? '#7896b2' : isTac ? '#635328' : '#8e6d37';
+    const c3 = isHoi ? '#9e7d47' : isReal ? '#874c45' : isAnt ? '#a35d4c' : isArc ? '#8e6274' : isTac ? '#642c33' : '#834541';
 
-    const borderStroke = isHoi ? '#07090b'
+    const borderStroke = isHoi ? '#0b0e12'
       : isReal ? '#0b1216'
       : isAnt ? '#2a190d'
       : isArc ? '#0e1b26'
       : isTac ? '#34e09e'
       : '#04100f';
-    const borderW = isHoi ? '1.6' : isAnt ? '1.3' : isReal ? '1.15' : isTac ? '0.85' : '1.0';
-    const ownGlow = isHoi ? '#f4cc6c' : isAnt ? '#b54524' : isArc ? '#8cd8ff' : isTac ? '#f0b347' : '#ffe588';
+    const borderW = isHoi ? '1.35' : isAnt ? '1.3' : isReal ? '1.15' : isTac ? '0.85' : '1.0';
+    const ownGlow = isHoi ? '#e8be66' : isAnt ? '#b54524' : isArc ? '#8cd8ff' : isTac ? '#f0b347' : '#ffe588';
 
     const clipId = `tpClip_${id}`;
-    const reliefId = `tpRelief_${id}`;
-    const landFillOpacity = isHoi ? '0.62' : isTac ? '0.68' : '0.84';
+    const c2ClipId = `tpC2_${id}`;
+    const c3ClipId = `tpC3_${id}`;
+    const landFillOpacity = isTac ? '0.68' : '0.84';
 
     const landShapes = isHoi
       ? `
-        <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="${c1}" fill-opacity="${landFillOpacity}" stroke="#729666" stroke-width="2.4" stroke-linejoin="round"/>
-        <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="${c2}" fill-opacity="${landFillOpacity}" stroke="#c9a554" stroke-width="2.4" stroke-linejoin="round"/>
-        <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="${c3}" fill-opacity="${landFillOpacity}" stroke="#b35452" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="#232930" fill-opacity="0.96"/>
+        <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="#1e242b"/>
+        <g clip-path="url(#${c2ClipId})">
+          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="${c2}" fill-opacity="0.38"/>
+          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="#c9729a" stroke-width="8" stroke-opacity="0.48" stroke-linejoin="round"/>
+          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="#ea9ec1" stroke-width="2.4" stroke-opacity="0.88" stroke-linejoin="round"/>
+        </g>
+        <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="#1e242b"/>
+        <g clip-path="url(#${c3ClipId})">
+          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="${c3}" fill-opacity="0.38"/>
+          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="none" stroke="#c7a05a" stroke-width="8" stroke-opacity="0.48" stroke-linejoin="round"/>
+          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="none" stroke="#e8c37d" stroke-width="2.4" stroke-opacity="0.88" stroke-linejoin="round"/>
+        </g>
       `
       : `
         <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="${c1}" fill-opacity="${landFillOpacity}"/>
@@ -12126,27 +12336,22 @@ create policy "Public insert community_maps" on public.community_maps for insert
            <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.78" style="mix-blend-mode:overlay"/>
            <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.34" style="mix-blend-mode:multiply"/>
          </g>`
-      : isHoi
+      : isAnt
         ? `<g clip-path="url(#${clipId})">
-             <rect x="0" y="0" width="180" height="92" filter="url(#${reliefId})" opacity="0.62" style="mix-blend-mode:overlay"/>
-             <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.28" style="mix-blend-mode:multiply"/>
+             <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.46" style="mix-blend-mode:multiply"/>
            </g>`
-        : isAnt
+        : isArc
           ? `<g clip-path="url(#${clipId})">
-               <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.46" style="mix-blend-mode:multiply"/>
+               <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.6" style="mix-blend-mode:soft-light"/>
              </g>`
-          : isArc
+          : isTac
             ? `<g clip-path="url(#${clipId})">
-                 <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.6" style="mix-blend-mode:soft-light"/>
+                 <path d="M0,18 H180 M0,36 H180 M0,54 H180 M0,72 H180 M36,0 V92 M72,0 V92 M108,0 V92 M144,0 V92" stroke="rgba(46,232,162,0.16)" stroke-width="0.5"/>
                </g>`
-            : isTac
-              ? `<g clip-path="url(#${clipId})">
-                   <path d="M0,18 H180 M0,36 H180 M0,54 H180 M0,72 H180 M36,0 V92 M72,0 V92 M108,0 V92 M144,0 V92" stroke="rgba(46,232,162,0.16)" stroke-width="0.5"/>
-                 </g>`
-              : '';
+            : '';
 
     const coastGlowColor = isReal ? 'rgba(82,194,232,0.42)'
-      : isHoi ? 'rgba(112,176,214,0.36)'
+      : isHoi ? 'rgba(92,152,202,0.34)'
       : isAnt ? 'rgba(94,62,34,0.28)'
       : isArc ? 'rgba(182,232,255,0.46)'
       : isTac ? 'rgba(46,232,162,0.48)'
@@ -12155,15 +12360,20 @@ create policy "Public insert community_maps" on public.community_maps for insert
       ? `<path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z" fill="none" stroke="${coastGlowColor}" stroke-width="3.6" stroke-linejoin="round"/>`
       : '';
 
+    const hoi4Labels = isHoi
+      ? `<text x="103" y="34" text-anchor="middle" font-size="8.2" font-family="Segoe UI, system-ui, sans-serif" font-weight="800" letter-spacing="1.2" fill="rgba(246,242,234,0.92)" stroke="rgba(11,14,18,0.94)" stroke-width="1.8" paint-order="stroke fill" transform="rotate(-11 103 34)">POLAND</text>
+         <text x="144" y="40" text-anchor="middle" font-size="5.6" font-family="Segoe UI, system-ui, sans-serif" font-weight="800" letter-spacing="0.8" fill="rgba(246,242,234,0.9)" stroke="rgba(11,14,18,0.94)" stroke-width="1.3" paint-order="stroke fill" transform="rotate(14 144 40)">ROMANIA</text>`
+      : '';
+
     const hudRight = isHoi
       ? `<span class="tp-hud-stats"><span class="tp-hud-gold">240</span><span style="background:#3e6e36;border:1px solid #6ea362;color:#f1f6ec;padding:1px 4px;border-radius:1px;">Build</span></span>`
       : `<span class="tp-hud-gold">240 Res</span>`;
 
     const unitCounter = isHoi
       ? `<g>
-           <rect x="96" y="34" width="24" height="12" rx="0.5" fill="#171b20" stroke="#c49b47" stroke-width="1"/>
-           <rect x="97.2" y="35.2" width="2" height="9.6" fill="#5da668"/>
-           <text x="109" y="42.4" text-anchor="middle" font-size="6.8" font-family="IBM Plex Mono, monospace" font-weight="600" fill="#f2ebd8">12k</text>
+           <rect x="40" y="29" width="22" height="11" rx="0.5" fill="#18231a" stroke="#d8b25c" stroke-width="1"/>
+           <rect x="41.2" y="30.2" width="2" height="8.6" fill="#5da668"/>
+           <text x="52" y="37" text-anchor="middle" font-size="6.4" font-family="IBM Plex Mono, monospace" font-weight="600" fill="#f4efe4">12k</text>
          </g>`
       : `<g>
            <rect x="97" y="35" width="22" height="12" rx="2" fill="${isAnt ? '#24160d' : isTac ? '#04120c' : '#050c0d'}" stroke="${ownGlow}" stroke-width="1"/>
@@ -12183,12 +12393,12 @@ create policy "Public insert community_maps" on public.community_maps for insert
                 <path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z"/>
               </clipPath>
               ${isHoi ? `
-              <filter id="${reliefId}" x="0%" y="0%" width="100%" height="100%">
-                <feTurbulence type="fractalNoise" baseFrequency="0.16" numOctaves="3" seed="42" result="n"/>
-                <feDiffuseLighting in="n" lighting-color="#ffffff" surfaceScale="2.6" diffuseConstant="1.1">
-                  <feDistantLight azimuth="315" elevation="48"/>
-                </feDiffuseLighting>
-              </filter>` : ''}
+              <clipPath id="${c2ClipId}">
+                <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z"/>
+              </clipPath>
+              <clipPath id="${c3ClipId}">
+                <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z"/>
+              </clipPath>` : ''}
             </defs>
             ${seaBg}
             <path d="M0,23 H180 M0,46 H180 M0,69 H180 M45,0 V92 M90,0 V92 M135,0 V92" stroke="${gridColor}" stroke-width="0.5" fill="none"/>
@@ -12196,8 +12406,9 @@ create policy "Public insert community_maps" on public.community_maps for insert
             ${landShapes}
             ${landTexOverlay}
             <path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z M68,9 L84,26 L73,53 M126,11 L134,35 L108,61" fill="none" stroke="${borderStroke}" stroke-width="${borderW}" stroke-linejoin="round"/>
-            <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="${ownGlow}" stroke-width="1.3" stroke-linejoin="round"/>
-            <circle cx="96" cy="27" r="3" fill="#f4e6c4" stroke="${ownGlow}" stroke-width="1"/>
+            ${isHoi ? `<path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="none" stroke="${ownGlow}" stroke-width="1.2" stroke-linejoin="round"/>` : `<path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="${ownGlow}" stroke-width="1.3" stroke-linejoin="round"/>`}
+            ${hoi4Labels}
+            <circle cx="${isHoi ? '106' : '96'}" cy="${isHoi ? '24' : '27'}" r="2.6" fill="#fff8e6" stroke="${ownGlow}" stroke-width="0.9"/>
             ${unitCounter}
           </svg>
         </div>

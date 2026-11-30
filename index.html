@@ -130,15 +130,10 @@
             <path d="M12 0 H0 V12" fill="none" stroke="rgba(46, 232, 162, 0.12)" stroke-width="0.45" />
             <path d="M0 4 H12 M0 8 H12" fill="none" stroke="rgba(46, 232, 162, 0.05)" stroke-width="0.35" />
           </pattern>
-          <filter id="hoi4Hillshade" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
-            <feTurbulence type="fractalNoise" baseFrequency="0.065 0.09" numOctaves="4" seed="1939" result="reliefNoise" />
-            <feDiffuseLighting in="reliefNoise" lighting-color="#ffffff" surfaceScale="3.2" diffuseConstant="1.15" result="hillshade">
-              <feDistantLight azimuth="315" elevation="48" />
-            </feDiffuseLighting>
-          </filter>
           <clipPath id="worldLandClip">
             <path id="worldLandClipPath" d=""></path>
           </clipPath>
+          <g id="hoi4ClipDefs"></g>
         </defs>
         <g id="viewport">
           <rect id="sea" x="0" y="0" width="1000" height="552" fill="url(#seaGlow)" />
@@ -146,7 +141,7 @@
           <path id="graticule" fill="none" stroke="#173034" stroke-width="0.4"></path>
           <g id="countryBase"></g>
           <g id="provinces"></g>
-          <rect id="landRelief" class="land-relief" x="0" y="0" width="1000" height="552" clip-path="url(#worldLandClip)" filter="url(#hoi4Hillshade)" pointer-events="none"></rect>
+          <g id="hoi4HighlightLayer" class="hoi4-highlight-layer" pointer-events="none"></g>
           <rect id="landTexture" class="land-texture" x="0" y="0" width="1000" height="552" clip-path="url(#worldLandClip)" pointer-events="none"></rect>
           <rect id="landShading" class="land-shading" x="0" y="0" width="1000" height="552" clip-path="url(#worldLandClip)" pointer-events="none"></rect>
           <path id="provHover" class="prov-hover" fill="none" d=""></path>
@@ -165,6 +160,7 @@
           </mask>
           <path id="allyOutline" class="ally-outline" mask="url(#allyMask)" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke" d=""></path>
           <path id="ownOutline" class="own-outline" mask="url(#ownMask)" fill="none" stroke-linejoin="round" vector-effect="non-scaling-stroke" d=""></path>
+          <g id="countryLabels" class="country-labels" pointer-events="none"></g>
           <g id="cityLayer"></g>
           <g id="factoryLayer"></g>
           <g id="uniLayer"></g>
