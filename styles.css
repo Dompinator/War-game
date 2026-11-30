@@ -3167,11 +3167,14 @@ body:not(.replay-mode) #replayBar {
 }
 
 .sea-texture,
+.earth-ocean-base,
+.hoi4-terrain-base,
 .land-texture,
-.land-shading,
+.land-hillshade,
 .coastline-glow,
 .hoi4-highlight-layer,
-.country-labels {
+.country-labels,
+.army-mark .orgbar {
   display: none;
   pointer-events: none;
 }
@@ -3183,8 +3186,8 @@ body.theme-hoi4 {
   --sea: #1b2c3d;
   --panel: #1c2026;
   --panel-2: #252b33;
-  --line: rgba(186, 152, 86, 0.2);
-  --line-strong: rgba(186, 152, 86, 0.42);
+  --line: rgba(186, 152, 86, 0.22);
+  --line-strong: rgba(186, 152, 86, 0.44);
   --paper: #ece3cc;
   --paper-dim: #c8bea7;
   --gold: #d4a64a;
@@ -3260,81 +3263,99 @@ body.theme-hoi4 .main-menu,
 body.theme-hoi4 .multi-menu {
   background: radial-gradient(circle at 50% 35%, #202730, #0f1318 76%);
 }
+body.theme-hoi4 .earth-ocean-base {
+  display: block;
+  opacity: 0.72;
+}
+body.theme-hoi4 .hoi4-terrain-base {
+  display: block;
+  opacity: 0.96;
+}
 body.theme-hoi4 .hoi4-highlight-layer,
 body.theme-hoi4 .country-labels {
   display: block;
 }
 body.theme-hoi4 .coastline-glow {
   display: block;
-  stroke: rgba(92, 152, 202, 0.3);
-  stroke-width: 3.4;
+  stroke: rgba(82, 146, 206, 0.34);
+  stroke-width: 3.2;
   vector-effect: non-scaling-stroke;
 }
 body.theme-hoi4 #countryBase path {
   stroke: none;
 }
 body.theme-hoi4 #graticule {
-  stroke: rgba(14, 24, 36, 0.48);
-  stroke-width: 0.45;
+  stroke: rgba(10, 18, 28, 0.46);
+  stroke-width: 0.42;
 }
 body.theme-hoi4 #sphere {
   stroke: #8a6e37;
   stroke-width: 1.25;
 }
 body.theme-hoi4 #borders {
-  stroke: #0b0e12;
-  stroke-width: 1.35;
+  stroke: #0a0d12;
+  stroke-width: 1.3;
 }
 body.theme-hoi4 #coastline {
-  stroke: #0b1118;
-  stroke-width: 0.95;
+  stroke: #0b131c;
+  stroke-width: 1.0;
 }
 body.theme-hoi4 #provinces path.prov {
-  stroke: rgba(8, 12, 16, 0.28);
+  stroke: rgba(8, 12, 16, 0.24);
+  stroke-width: 0.42;
 }
 body.theme-hoi4 .own-outline {
   stroke: #e8be66;
-  stroke-width: 2.8;
+  stroke-width: 2.6;
   filter: drop-shadow(0 0 1.5px rgba(232, 190, 102, 0.72));
 }
 body.theme-hoi4 .ally-outline {
   stroke: #66be82;
-  stroke-width: 2.5;
+  stroke-width: 2.4;
   filter: drop-shadow(0 0 1.5px rgba(102, 190, 130, 0.65));
 }
 body.theme-hoi4 .country-label {
-  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-  font-weight: 800;
+  font-family: 'Cinzel', 'Georgia', serif;
+  font-weight: 700;
+  font-size: 24px;
   text-anchor: middle;
   dominant-baseline: central;
-  fill: rgba(246, 242, 234, 0.9);
-  stroke: rgba(11, 14, 18, 0.92);
+  fill: rgba(255, 255, 255, 0.72);
+  stroke: rgba(8, 12, 16, 0.76);
+  stroke-width: 2.2px;
   paint-order: stroke fill;
   stroke-linejoin: round;
-  text-transform: uppercase;
   letter-spacing: 0.14em;
   user-select: none;
 }
 body.theme-hoi4 .army-mark .flagback {
-  fill: #1b221c;
-  stroke: #9ab28c;
-  stroke-width: 1;
+  fill: #223024;
+  stroke: #8ba680;
+  stroke-width: 0.95;
+  rx: 0.8;
 }
 body.theme-hoi4 .army-mark.own .flagback {
-  fill: #18231a;
-  stroke: #d8b25c;
-  stroke-width: 1.15;
+  fill: #1d2c20;
+  stroke: #c7ab62;
+  stroke-width: 1.1;
+}
+body.theme-hoi4 .army-mark .orgbar {
+  display: block;
+  fill: #4ee068;
 }
 body.theme-hoi4 .army-mark .cnt {
-  fill: #f4efe4;
+  fill: #f6f2e8;
   stroke: #0a0d11;
 }
 body.theme-hoi4 .city-mark .halo {
-  fill: rgba(244, 239, 228, 0.16);
-  stroke: #e5bb5c;
+  fill: rgba(255, 255, 255, 0.14);
+  stroke: rgba(14, 18, 22, 0.85);
+  stroke-width: 0.9;
 }
 body.theme-hoi4 .city-mark .dot {
-  fill: #fff8e6;
+  fill: #fff8ea;
+  stroke: #0d1216;
+  stroke-width: 0.75;
 }
 
 /* --- Theme: Realistic --- */
@@ -3382,47 +3403,38 @@ body.theme-realistic .main-menu,
 body.theme-realistic .multi-menu {
   background: radial-gradient(circle at 50% 35%, #0c2238, #050f19 75%);
 }
-body.theme-realistic .sea-texture {
+body.theme-realistic .earth-ocean-base {
   display: block;
-  fill: url(#realisticOceanTex);
-  opacity: 0.74;
-  mix-blend-mode: lighten;
+  opacity: 1;
 }
-body.theme-realistic .land-texture {
+body.theme-realistic .land-hillshade {
   display: block;
-  fill: url(#realisticLandTex);
-  opacity: 0.76;
-  mix-blend-mode: overlay;
-}
-body.theme-realistic .land-shading {
-  display: block;
-  fill: url(#realisticLandTex);
-  opacity: 0.34;
+  opacity: 0.58;
   mix-blend-mode: multiply;
 }
 body.theme-realistic .coastline-glow {
   display: block;
-  stroke: rgba(82, 194, 232, 0.36);
-  stroke-width: 2.8;
+  stroke: rgba(82, 206, 245, 0.42);
+  stroke-width: 2.2;
   vector-effect: non-scaling-stroke;
 }
 body.theme-realistic #coastline {
-  stroke: rgba(7, 16, 22, 0.92);
-  stroke-width: 0.9;
+  stroke: rgba(8, 22, 34, 0.85);
+  stroke-width: 0.75;
 }
 body.theme-realistic #borders {
-  stroke: rgba(10, 16, 20, 0.88);
+  stroke: rgba(12, 18, 24, 0.86);
   stroke-width: 1.05;
 }
 body.theme-realistic #graticule {
-  stroke: rgba(125, 188, 232, 0.16);
+  stroke: rgba(125, 188, 232, 0.14);
 }
 body.theme-realistic #sphere {
-  stroke: rgba(125, 194, 235, 0.42);
+  stroke: rgba(125, 194, 235, 0.48);
   stroke-width: 1;
 }
 body.theme-realistic #provinces path.prov {
-  stroke: rgba(235, 245, 255, 0.18);
+  stroke: rgba(235, 245, 255, 0.16);
 }
 
 /* --- Theme: Antique Atlas (18th-Century Parchment & Mahogany) --- */
@@ -3565,51 +3577,38 @@ body.theme-arctic .main-menu,
 body.theme-arctic .multi-menu {
   background: radial-gradient(circle at 50% 35%, #152d44, #091420 76%);
 }
-body.theme-arctic .sea-texture {
+body.theme-arctic .earth-ocean-base {
   display: block;
-  fill: url(#arcticGlacierTex);
-  opacity: 0.24;
-  mix-blend-mode: screen;
+  opacity: 1;
 }
-body.theme-arctic .land-texture {
+body.theme-arctic .land-hillshade {
   display: block;
-  fill: url(#arcticGlacierTex);
-  opacity: 0.62;
-  mix-blend-mode: soft-light;
-}
-body.theme-arctic .land-shading {
-  display: block;
-  fill: url(#arcticGlacierTex);
-  opacity: 0.24;
+  opacity: 0.54;
   mix-blend-mode: multiply;
 }
 body.theme-arctic .coastline-glow {
   display: block;
   stroke: rgba(182, 232, 255, 0.44);
-  stroke-width: 3.4;
+  stroke-width: 2.6;
   vector-effect: non-scaling-stroke;
 }
 body.theme-arctic #coastline {
   stroke: #0b1c2a;
-  stroke-width: 0.9;
+  stroke-width: 0.85;
 }
 body.theme-arctic #borders {
   stroke: #0e1b26;
-  stroke-width: 1.15;
+  stroke-width: 1.1;
 }
 body.theme-arctic #graticule {
-  stroke: rgba(164, 218, 252, 0.18);
+  stroke: rgba(164, 218, 252, 0.16);
 }
 body.theme-arctic #sphere {
   stroke: rgba(164, 222, 255, 0.48);
   stroke-width: 1.1;
 }
-body.theme-arctic #countryBase,
-body.theme-arctic #provinces {
-  filter: saturate(0.76) brightness(1.06) contrast(1.05);
-}
 body.theme-arctic #provinces path.prov {
-  stroke: rgba(220, 244, 255, 0.22);
+  stroke: rgba(220, 244, 255, 0.2);
 }
 
 /* --- Theme: War Room CRT (Tactical Radar Grid) --- */

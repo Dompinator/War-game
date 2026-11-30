@@ -481,7 +481,8 @@
   const ownMaskCut = $('#ownMaskCut');
   const allyOutlinePath = $('#allyOutline');
   const allyMaskCut = $('#allyMaskCut');
-  const hoi4ClipDefs = $('#hoi4ClipDefs');
+  const mapDefsEl = $('#mapDefs');
+  const earthOceanBase = $('#earthOceanBase');
   const hoi4HighlightLayer = $('#hoi4HighlightLayer');
   const countryLabelsLayer = $('#countryLabels');
 
@@ -1608,6 +1609,8 @@
     $('#graticule').setAttribute('d', S.pathGen(d3.geoGraticule10()));
     const sphereD = S.pathGen({ type: 'Sphere' }) || '';
     $('#sphere').setAttribute('d', sphereD);
+    const sphereClip = $('#worldSphereClipPath');
+    if (sphereClip) sphereClip.setAttribute('d', sphereD);
     if (seaTexPath) seaTexPath.setAttribute('d', sphereD);
 
     // precompute projected path segments for live border updates
@@ -1740,8 +1743,8 @@
   }
 
   function rebuildHoi4Overlay(focusCid) {
-    if (!hoi4ClipDefs || !hoi4HighlightLayer || !countryLabelsLayer) return;
-    hoi4ClipDefs.textContent = '';
+    if (!mapDefsEl || !hoi4HighlightLayer || !countryLabelsLayer) return;
+    mapDefsEl.querySelectorAll('.h4-clip').forEach((node) => node.remove());
     hoi4HighlightLayer.textContent = '';
     countryLabelsLayer.textContent = '';
     if (S.theme !== 'hoi4' || S.phase === 'editor') return;
@@ -1749,11 +1752,6 @@
     const defsFrag = document.createDocumentFragment();
     const hlFrag = document.createDocumentFragment();
     const lblFrag = document.createDocumentFragment();
-
-    const landD = $('#worldLandClipPath')?.getAttribute('d') || '';
-    if (landD) {
-      hlFrag.appendChild(sEl('path', { d: landD, fill: '#1e242b' }));
-    }
 
     const ownerProvs = new Map();
     for (const p of S.provs) {
@@ -1765,7 +1763,7 @@
 
     const ownerEdges = new Map();
     for (const e of S.sharedEdges) {
-      if (!e.d) continue;
+      if (!e.d || e.internalSelf) continue;
       const oa = e.a?.owner || null;
       const ob = e.b?.owner || null;
       if (oa && oa !== ob) {
@@ -1790,156 +1788,265 @@
       const edgeD = (ownerEdges.get(cid) || []).join('');
       const clipId = `h4c_${cid}`;
 
-      const cp = sEl('clipPath', { id: clipId });
+      const cp = sEl('clipPath', { id: clipId, class: 'h4-clip' });
       cp.appendChild(sEl('path', { d: fillD }));
       defsFrag.appendChild(cp);
 
+      // Find largest connected component & bounding geometry (shared for ribbon sizing + label fit)
+      const provSet = new Set(provs);
+      const visited = new Set();
+      const ptsByProv = new Map();
+      let totalArea = 0;
+      for (const p of provs) {
+        const [px, py] = llXY(p.center[0], p.center[1]);
+        const b0 = llXY(p.bbox[0], p.bbox[3]);
+        const b1 = llXY(p.bbox[2], p.bbox[1]);
+        const pw = Math.max(0.35, Math.abs(b1[0] - b0[0]));
+        const ph = Math.max(0.35, Math.abs(b1[1] - b0[1]));
+        const area = pw * ph;
+        totalArea += area;
+        ptsByProv.set(p, {
+          px, py, pw, ph, area,
+          minX: Math.min(b0[0], b1[0]), maxX: Math.max(b0[0], b1[0]),
+          minY: Math.min(b0[1], b1[1]), maxY: Math.max(b0[1], b1[1]),
+        });
+      }
+
+      let bestComp = null;
+      let bestArea = -1;
+      for (const startP of provs) {
+        if (visited.has(startP)) continue;
+        const comp = [];
+        const q = [startP];
+        visited.add(startP);
+        let areaSum = 0;
+        while (q.length) {
+          const cur = q.pop();
+          comp.push(cur);
+          const curMeta = ptsByProv.get(cur);
+          areaSum += curMeta.area;
+          for (const ed of cur.edges) {
+            const nb = ed.a === cur ? ed.b : ed.a;
+            if (!nb || visited.has(nb) || !provSet.has(nb)) continue;
+            const nbMeta = ptsByProv.get(nb);
+            if (Math.abs(nbMeta.px - curMeta.px) > 120) continue; // skip antimeridian wrap
+            visited.add(nb);
+            q.push(nb);
+          }
+        }
+        if (areaSum > bestArea) {
+          bestArea = areaSum;
+          bestComp = comp;
+        }
+      }
+
+      // Scale inner border ribbon proportional to nation size so tiny states glow crisply without flooding
+      const glowScale = clamp(Math.sqrt(Math.max(1, bestArea > 0 ? bestArea : totalArea)) * 0.42, 2.4, 13.5);
       const g = sEl('g', { 'clip-path': `url(#${clipId})` });
       if (isOwn) {
-        g.appendChild(sEl('path', { d: fillD, fill: '#282e35', 'fill-opacity': '0.92' }));
+        g.appendChild(sEl('path', { d: fillD, fill: '#283038', 'fill-opacity': '0.68' }));
         if (edgeD) {
           g.appendChild(sEl('path', {
-            d: edgeD, fill: 'none', stroke: '#d4a64a', 'stroke-width': '6.5',
-            'stroke-opacity': '0.24', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+            d: edgeD, fill: 'none', stroke: '#d8ab4c', 'stroke-width': (glowScale * 0.55).toFixed(2),
+            'stroke-opacity': '0.26', 'stroke-linejoin': 'round',
+          }));
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: '#f0cc75', 'stroke-width': Math.min(1.6, glowScale * 0.18).toFixed(2),
+            'stroke-opacity': '0.52', 'stroke-linejoin': 'round',
           }));
         }
       } else if (isAlly) {
-        g.appendChild(sEl('path', { d: fillD, fill: '#222d29', 'fill-opacity': '0.9' }));
+        g.appendChild(sEl('path', { d: fillD, fill: '#233329', 'fill-opacity': '0.68' }));
         if (edgeD) {
           g.appendChild(sEl('path', {
-            d: edgeD, fill: 'none', stroke: '#5da668', 'stroke-width': '7.5',
-            'stroke-opacity': '0.32', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+            d: edgeD, fill: 'none', stroke: '#62b372', 'stroke-width': (glowScale * 0.6).toFixed(2),
+            'stroke-opacity': '0.32', 'stroke-linejoin': 'round',
+          }));
+          g.appendChild(sEl('path', {
+            d: edgeD, fill: 'none', stroke: '#8ce09b', 'stroke-width': Math.min(1.6, glowScale * 0.18).toFixed(2),
+            'stroke-opacity': '0.55', 'stroke-linejoin': 'round',
           }));
         }
       } else {
-        g.appendChild(sEl('path', { d: fillD, fill: n.color, 'fill-opacity': '0.36' }));
+        g.appendChild(sEl('path', { d: fillD, fill: n.color, 'fill-opacity': '0.42' }));
         if (edgeD) {
           g.appendChild(sEl('path', {
-            d: edgeD, fill: 'none', stroke: n.color, 'stroke-width': '11.5',
-            'stroke-opacity': '0.4', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+            d: edgeD, fill: 'none', stroke: n.color, 'stroke-width': (glowScale * 1.15).toFixed(2),
+            'stroke-opacity': '0.34', 'stroke-linejoin': 'round',
           }));
           g.appendChild(sEl('path', {
-            d: edgeD, fill: 'none', stroke: n.color, 'stroke-width': '5.5',
-            'stroke-opacity': '0.68', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+            d: edgeD, fill: 'none', stroke: lighten(n.color, 0.12), 'stroke-width': (glowScale * 0.54).toFixed(2),
+            'stroke-opacity': '0.62', 'stroke-linejoin': 'round',
           }));
           g.appendChild(sEl('path', {
-            d: edgeD, fill: 'none', stroke: lighten(n.color, 0.28), 'stroke-width': '2.1',
-            'stroke-opacity': '0.92', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+            d: edgeD, fill: 'none', stroke: lighten(n.color, 0.36), 'stroke-width': Math.min(1.9, glowScale * 0.22).toFixed(2),
+            'stroke-opacity': '0.92', 'stroke-linejoin': 'round',
           }));
         }
       }
       hlFrag.appendChild(g);
 
       // Country labels ONLY for other countries (never own country or alliances)
-      if (!isOwn && !isAlly) {
-        const provSet = new Set(provs);
-        const visited = new Set();
-        const ptsByProv = new Map();
-        for (const p of provs) {
-          const [px, py] = llXY(p.center[0], p.center[1]);
-          const b0 = llXY(p.bbox[0], p.bbox[3]);
-          const b1 = llXY(p.bbox[2], p.bbox[1]);
-          const pw = Math.max(0.4, Math.abs(b1[0] - b0[0]));
-          const ph = Math.max(0.4, Math.abs(b1[1] - b0[1]));
-          ptsByProv.set(p, {
-            px, py, pw, ph, area: pw * ph,
-            minX: Math.min(b0[0], b1[0]), maxX: Math.max(b0[0], b1[0]),
-            minY: Math.min(b0[1], b1[1]), maxY: Math.max(b0[1], b1[1]),
-          });
+      if (!isOwn && !isAlly && bestComp && bestComp.length) {
+        let wSum = 0, cx0 = 0, cy0 = 0;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const p of bestComp) {
+          const m = ptsByProv.get(p);
+          wSum += m.area;
+          cx0 += m.px * m.area;
+          cy0 += m.py * m.area;
+          if (m.minX < minX) minX = m.minX;
+          if (m.maxX > maxX) maxX = m.maxX;
+          if (m.minY < minY) minY = m.minY;
+          if (m.maxY > maxY) maxY = m.maxY;
         }
-        let bestComp = null;
-        let bestArea = -1;
-        for (const startP of provs) {
-          if (visited.has(startP)) continue;
-          const comp = [];
-          const q = [startP];
-          visited.add(startP);
-          let areaSum = 0;
-          while (q.length) {
-            const cur = q.pop();
-            comp.push(cur);
-            const curMeta = ptsByProv.get(cur);
-            areaSum += curMeta.area;
-            for (const ed of cur.edges) {
-              const nb = ed.a === cur ? ed.b : ed.a;
-              if (!nb || visited.has(nb) || !provSet.has(nb)) continue;
-              const nbMeta = ptsByProv.get(nb);
-              if (Math.abs(nbMeta.px - curMeta.px) > 120) continue; // skip antimeridian wrap
-              visited.add(nb);
-              q.push(nb);
+        cx0 /= wSum;
+        cy0 /= wSum;
+
+        // Compute true principal orientation eigenvector (allows near-vertical labels like FRANCE)
+        let cxx = 0, cyy = 0, cxy = 0;
+        for (const p of bestComp) {
+          const m = ptsByProv.get(p);
+          const dx = m.px - cx0, dy = m.py - cy0;
+          cxx += m.area * dx * dx;
+          cyy += m.area * dy * dy;
+          cxy += m.area * dx * dy;
+        }
+        const trace = cxx + cyy;
+        const disc = Math.hypot(cxx - cyy, 2 * cxy);
+        const lam1 = 0.5 * (trace + disc);
+        const lam2 = Math.max(1e-6, 0.5 * (trace - disc));
+        const elong = Math.sqrt(lam1 / lam2);
+
+        let ang = bestComp.length > 1 ? (0.5 * Math.atan2(2 * cxy, cxx - cyy) * 180) / Math.PI : 0;
+        if (!Number.isFinite(ang)) ang = 0;
+        if (elong < 1.28) ang *= 0.48;
+        ang = clamp(ang, -80, 80);
+
+        const rad = (ang * Math.PI) / 180;
+        const ux = Math.cos(rad), uy = Math.sin(rad);
+        const vx = -uy, vy = ux;
+        const boxDiag = Math.max(1.5, Math.hypot(maxX - minX, maxY - minY));
+
+        const inCompXY = (x, y) => {
+          if (x < minX || x > maxX || y < minY || y > maxY) return false;
+          const ll = S.projection.invert([x, y]);
+          if (!ll) return false;
+          const lon = ll[0], lat = ll[1];
+          for (const p of bestComp) {
+            const m = ptsByProv.get(p);
+            if (x < m.minX || x > m.maxX || y < m.minY || y > m.maxY) continue;
+            if (provHit(p, lon, lat)) return true;
+          }
+          return false;
+        };
+
+        const rayExtent = (ax, ay, dx, dy, maxDist) => {
+          const step = clamp(maxDist / 28, 0.22, 2.2);
+          let lastIn = 0;
+          let d = step;
+          let misses = 0;
+          for (; d <= maxDist; d += step) {
+            if (inCompXY(ax + dx * d, ay + dy * d)) {
+              lastIn = d;
+              misses = 0;
+            } else {
+              misses++;
+              if (misses > 1 || d - lastIn > step * 1.5) break;
             }
           }
-          if (areaSum > bestArea) {
-            bestArea = areaSum;
-            bestComp = comp;
+          return Math.max(lastIn, step * 0.6);
+        };
+
+        // Pick best interior anchor from centroid + largest provinces so concave countries never leak
+        const sortedProvs = bestComp.slice().sort((a, b) => ptsByProv.get(b).area - ptsByProv.get(a).area);
+        const cands = [[cx0, cy0]];
+        for (let i = 0; i < Math.min(5, sortedProvs.length); i++) {
+          const m = ptsByProv.get(sortedProvs[i]);
+          cands.push([m.px, m.py]);
+          cands.push([(cx0 + m.px) * 0.5, (cy0 + m.py) * 0.5]);
+        }
+
+        let bestCx = cx0, bestCy = cy0, bestW = 0, bestH = 0, bestScore = -1;
+        for (const [tx, ty] of cands) {
+          if (!inCompXY(tx, ty)) continue;
+          const rPos = rayExtent(tx, ty, ux, uy, boxDiag * 0.65);
+          const rNeg = rayExtent(tx, ty, -ux, -uy, boxDiag * 0.65);
+          const uPos = rayExtent(tx, ty, vx, vy, boxDiag * 0.55);
+          const uNeg = rayExtent(tx, ty, -vx, -vy, boxDiag * 0.55);
+          const midU = (rPos - rNeg) * 0.4;
+          const midV = (uPos - uNeg) * 0.4;
+          const rx = tx + ux * midU + vx * midV;
+          const ry = ty + uy * midU + vy * midV;
+          const useX = inCompXY(rx, ry) ? rx : tx;
+          const useY = inCompXY(rx, ry) ? ry : ty;
+          const w = (useX === rx ? (rayExtent(useX, useY, ux, uy, boxDiag * 0.65) + rayExtent(useX, useY, -ux, -uy, boxDiag * 0.65)) : (rPos + rNeg));
+          const h = (useX === rx ? (rayExtent(useX, useY, vx, vy, boxDiag * 0.55) + rayExtent(useX, useY, -vx, -vy, boxDiag * 0.55)) : (uPos + uNeg));
+          const score = Math.min(w, h * 3.5) * Math.sqrt(Math.max(0.01, w * h));
+          if (score > bestScore) {
+            bestScore = score;
+            bestCx = useX;
+            bestCy = useY;
+            bestW = w;
+            bestH = h;
           }
         }
-        if (bestComp && bestComp.length) {
-          let wSum = 0, cx = 0, cy = 0;
-          let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-          for (const p of bestComp) {
-            const m = ptsByProv.get(p);
-            wSum += m.area;
-            cx += m.px * m.area;
-            cy += m.py * m.area;
-            if (m.minX < minX) minX = m.minX;
-            if (m.maxX > maxX) maxX = m.maxX;
-            if (m.minY < minY) minY = m.minY;
-            if (m.maxY > maxY) maxY = m.maxY;
-          }
-          cx /= wSum;
-          cy /= wSum;
 
-          // Ensure label anchor sits near an actual owned province in the main cluster
-          let insideComp = false;
-          let nearestP = bestComp[0], nearestD = Infinity;
-          for (const p of bestComp) {
-            const m = ptsByProv.get(p);
-            const d2 = (m.px - cx) ** 2 + (m.py - cy) ** 2;
-            if (d2 < nearestD) { nearestD = d2; nearestP = p; }
-            if (cx >= m.minX && cx <= m.maxX && cy >= m.minY && cy <= m.maxY) insideComp = true;
-          }
-          if (!insideComp && nearestP) {
-            const nm = ptsByProv.get(nearestP);
-            cx = nm.px;
-            cy = nm.py;
+        const labelText = String(n.name || '').trim().toUpperCase();
+        if (labelText && bestScore > 0 && bestW >= 1.8 && bestH >= 0.9) {
+          // Base font-size in CSS is 24px (avoids Chromium subpixel text bug), scaled linearly via SVG transform!
+          const charWBase = 24 * 0.66; // Cinzel bold uppercase + 0.14em letter-spacing
+          const lineHBase = 24 * 1.08;
+          const fitRatioW = bestW < 18 ? 0.88 : 0.80;
+          const fitRatioH = bestH < 12 ? 0.82 : 0.72;
+          const targetW = bestW * fitRatioW;
+          const targetH = bestH * fitRatioH;
+
+          const lines1 = [labelText];
+          let chosenLines = lines1;
+          let chosenScale = Math.min(targetW / (Math.max(2, labelText.length) * charWBase), targetH / lineHBase);
+
+          if (labelText.includes(' ') && labelText.length >= 10) {
+            const words = labelText.split(/\s+/);
+            if (words.length >= 2) {
+              for (let split = 1; split < words.length; split++) {
+                const l1 = words.slice(0, split).join(' ');
+                const l2 = words.slice(split).join(' ');
+                const maxLen = Math.max(l1.length, l2.length);
+                const s2 = Math.min(targetW / (maxLen * charWBase), targetH / (lineHBase * 2.02));
+                if (s2 > chosenScale * 1.16) {
+                  chosenScale = s2;
+                  chosenLines = [l1, l2];
+                }
+              }
+            }
           }
 
-          let cxx = 0, cyy = 0, cxy = 0;
-          for (const p of bestComp) {
-            const m = ptsByProv.get(p);
-            const dx = m.px - cx, dy = m.py - cy;
-            cxx += m.area * dx * dx;
-            cyy += m.area * dy * dy;
-            cxy += m.area * dx * dy;
-          }
-          let ang = bestComp.length > 1 ? (0.5 * Math.atan2(2 * cxy, cxx - cyy) * 180) / Math.PI : 0;
-          if (!Number.isFinite(ang)) ang = 0;
-          ang = clamp(ang, -36, 36);
-
-          const labelText = String(n.name || '').toUpperCase();
-          const boxW = Math.max(0.5, maxX - minX);
-          const boxH = Math.max(0.5, maxY - minY);
-          const span = Math.hypot(boxW * Math.cos((ang * Math.PI) / 180), boxH * Math.sin((ang * Math.PI) / 180)) * 0.85 + Math.min(boxW, boxH) * 0.25;
-          if (labelText && span >= 2.2) {
-            const charCount = Math.max(4, labelText.length);
-            const fontSize = clamp(span / (charCount * 0.84), 1.45, 13.5);
-            const strokeW = Math.max(0.28, fontSize * 0.19);
+          chosenScale = clamp(chosenScale, 0, 14.5 / 24);
+          if (chosenScale * 24 >= 0.72) {
+            const rotPart = Math.abs(ang) > 1.2 ? ` rotate(${ang.toFixed(1)})` : '';
             const txt = sEl('text', {
               class: 'country-label',
-              x: cx.toFixed(2),
-              y: cy.toFixed(2),
-              transform: Math.abs(ang) > 1.5 ? `rotate(${ang.toFixed(1)} ${cx.toFixed(2)} ${cy.toFixed(2)})` : '',
-              style: `font-size:${fontSize.toFixed(2)}px;stroke-width:${strokeW.toFixed(2)}px`,
+              x: '0',
+              y: '0',
+              transform: `translate(${bestCx.toFixed(2)},${bestCy.toFixed(2)})${rotPart} scale(${chosenScale.toFixed(4)})`,
             });
-            txt.textContent = labelText;
+            if (chosenLines.length === 1) {
+              txt.textContent = chosenLines[0];
+            } else {
+              const t1 = sEl('tspan', { x: '0', dy: '-0.54em' });
+              t1.textContent = chosenLines[0];
+              const t2 = sEl('tspan', { x: '0', dy: '1.14em' });
+              t2.textContent = chosenLines[1];
+              txt.append(t1, t2);
+            }
             lblFrag.appendChild(txt);
           }
         }
       }
     }
 
-    hoi4ClipDefs.appendChild(defsFrag);
+    mapDefsEl.appendChild(defsFrag);
     hoi4HighlightLayer.appendChild(hlFrag);
     countryLabelsLayer.appendChild(lblFrag);
   }
@@ -2337,9 +2444,10 @@
           x: '-9.5', y: '-6', width: '19', height: '12.5',
           preserveAspectRatio: 'xMidYMid slice', class: 'flag',
         });
+        const org = sEl('rect', { class: 'orgbar', x: '-9.8', y: '-5.8', width: '2.1', height: '12.1', rx: '0.4' });
         const lvl = sEl('text', { class: 'lvl', x: '0', y: '-9.6' });
         const cnt = sEl('text', { class: 'cnt', x: '0', y: '14.6' });
-        g.append(back, img, lvl, cnt);
+        g.append(back, img, org, lvl, cnt);
         g.addEventListener('click', (e) => {
           e.stopPropagation();
           if (S.phase !== 'play') return;
@@ -2357,8 +2465,8 @@
       const flag = nationFlagUrl(n, 40);
       const imgEl = g.children[1];
       if (imgEl.getAttribute('href') !== flag) imgEl.setAttribute('href', flag);
-      g.children[2].textContent = `L${a.lvl}`;
-      g.children[3].textContent = fmt(a.inf);
+      g.children[3].textContent = `L${a.lvl}`;
+      g.children[4].textContent = fmt(a.inf);
     }
   }
 
@@ -2440,6 +2548,8 @@
   function paintOwner(p) {
     if (!p.el) return;
     const directMode = S.phase === 'editor' || S.customMapActive;
+    const isHoi = S.theme === 'hoi4' && S.phase !== 'editor';
+    const isRealOrArc = S.theme === 'realistic' || S.theme === 'arctic';
     const n = p.owner ? nation(p.owner) : null;
     if (directMode) {
       if (!n) {
@@ -2454,21 +2564,29 @@
         p.el.classList.remove('occ');
       } else if (S.phase === 'setup') {
         p.el.style.fill = n.color;
-        p.el.style.fillOpacity = !S.pick ? '0.52' : S.pick === n.id ? '0.88' : '0.28';
+        p.el.style.fillOpacity = !S.pick ? (isRealOrArc ? '0.24' : '0.52') : S.pick === n.id ? (isRealOrArc ? '0.56' : '0.88') : (isRealOrArc ? '0.16' : '0.28');
         p.el.classList.remove('occ');
       } else {
         const occ = p.owner !== p.cid && !p.annexed;
-        p.el.style.fill = occ ? lighten(n.color, 0.45) : n.color;
-        p.el.style.fillOpacity = occ ? '0.92' : p.owner === S.player ? '0.82' : '0.65';
+        p.el.style.fill = isHoi ? (occ ? lighten(n.color, 0.35) : 'transparent') : (occ ? lighten(n.color, 0.45) : n.color);
+        p.el.style.fillOpacity = isHoi ? (occ ? '0.24' : '0') : isRealOrArc ? (occ ? '0.52' : p.owner === S.player ? '0.48' : '0.32') : (occ ? '0.92' : p.owner === S.player ? '0.82' : '0.65');
         p.el.classList.toggle('occ', occ);
       }
       return;
     }
+    if (isHoi) {
+      const occ = !!(n && p.owner !== p.cid && !p.annexed);
+      p.el.style.fill = occ ? lighten(n.color, 0.35) : '';
+      p.el.style.fillOpacity = occ ? '0.22' : '';
+      p.el.classList.toggle('occ', occ);
+      return;
+    }
     if (p.owner !== p.cid || !n?.baseEl) {
       if (n) {
+        const occ = p.owner !== p.cid && !p.annexed;
         p.el.style.fill = p.annexed || p.owner === p.cid ? n.color : lighten(n.color, 0.45);
-        p.el.style.fillOpacity = p.annexed ? '0.96' : '0.92';
-        p.el.classList.toggle('occ', p.owner !== p.cid && !p.annexed);
+        p.el.style.fillOpacity = isRealOrArc ? (occ ? '0.50' : '0.44') : (p.annexed ? '0.96' : '0.92');
+        p.el.classList.toggle('occ', occ);
         return;
       }
     }
@@ -2715,16 +2833,19 @@
 
   function paint() {
     const directMode = S.phase === 'editor' || S.customMapActive;
-    if (baseG) baseG.style.display = directMode ? 'none' : '';
+    const hoiMode = S.theme === 'hoi4' && S.phase !== 'editor';
+    const isRealOrArc = S.theme === 'realistic' || S.theme === 'arctic';
+    if (baseG) baseG.style.display = (directMode || hoiMode) ? 'none' : '';
     for (const p of S.provs) paintOwner(p);
-    if (!directMode) {
-      const baseOp = S.theme === 'hoi4' ? '0.46' : S.theme === 'tactical' ? '0.42' : '0.62';
-      const ownOp = S.theme === 'hoi4' ? '0.58' : S.theme === 'tactical' ? '0.62' : '0.8';
+    if (!directMode && !hoiMode) {
+      const baseOp = isRealOrArc ? '0.30' : S.theme === 'tactical' ? '0.42' : '0.62';
+      const ownOp = isRealOrArc ? '0.48' : S.theme === 'tactical' ? '0.62' : '0.8';
+      const setupOp = isRealOrArc ? '0.24' : '0.42';
       for (const [cid, n] of S.nations) {
-        if (n.baseEl) n.baseEl.setAttribute('fill-opacity', S.phase === 'setup' ? '0.42' : cid === S.player ? ownOp : baseOp);
+        if (n.baseEl) n.baseEl.setAttribute('fill-opacity', S.phase === 'setup' ? setupOp : cid === S.player ? ownOp : baseOp);
       }
       if (S.phase === 'setup' && S.pick) {
-        for (const [cid, n] of S.nations) if (n.baseEl) n.baseEl.setAttribute('fill-opacity', cid === S.pick ? '0.85' : '0.28');
+        for (const [cid, n] of S.nations) if (n.baseEl) n.baseEl.setAttribute('fill-opacity', cid === S.pick ? (isRealOrArc ? '0.56' : '0.85') : (isRealOrArc ? '0.16' : '0.28'));
       }
     }
     rebuildBorders();
@@ -12255,6 +12376,16 @@ create policy "Public insert community_maps" on public.community_maps for insert
     for (const tid of VALID_THEMES) document.body.classList.remove(`theme-${tid}`);
     document.body.classList.add(`theme-${id}`);
     if (seaRect) seaRect.setAttribute('fill', def.seaFill);
+    if (earthOceanBase) {
+      const src = id === 'realistic'
+        ? './src/assets/images/earth_realistic_naturalearth.jpg'
+        : id === 'arctic'
+          ? './src/assets/images/earth_arctic_naturalearth.jpg'
+          : id === 'hoi4'
+            ? './src/assets/images/earth_hoi4_terrain.jpg'
+            : '';
+      if (earthOceanBase.getAttribute('href') !== src) earthOceanBase.setAttribute('href', src);
+    }
     if (S.provs && S.provs.length) paint();
     if (persist) {
       try { localStorage.setItem(THEME_KEY, id); } catch {}
@@ -12271,15 +12402,16 @@ create policy "Public insert community_maps" on public.community_maps for insert
 
     const seaBg = isReal
       ? `<rect width="180" height="92" fill="#09243d"/>
-         <image href="./src/assets/images/realistic_ocean_tex_1796045753987.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.72" style="mix-blend-mode:lighten"/>`
+         <image href="./src/assets/images/earth_realistic_naturalearth.jpg" x="-175" y="-12" width="380" height="210" preserveAspectRatio="xMidYMid slice"/>`
       : isHoi
-        ? `<rect width="180" height="92" fill="#1e2e40"/>`
+        ? `<rect width="180" height="92" fill="#172430"/>
+           <image href="./src/assets/images/earth_hoi4_terrain.jpg" x="-175" y="-12" width="380" height="210" preserveAspectRatio="xMidYMid slice" opacity="0.82"/>`
         : isAnt
           ? `<rect width="180" height="92" fill="#cfb989"/>
              <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.76" style="mix-blend-mode:multiply"/>`
           : isArc
             ? `<rect width="180" height="92" fill="#11283b"/>
-               <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.24" style="mix-blend-mode:screen"/>`
+               <image href="./src/assets/images/earth_arctic_naturalearth.jpg" x="-175" y="-12" width="380" height="210" preserveAspectRatio="xMidYMid slice"/>`
             : isTac
               ? `<rect width="180" height="92" fill="#030b09"/>`
               : `<rect width="180" height="92" fill="#0a1517"/>`;
@@ -12301,28 +12433,26 @@ create policy "Public insert community_maps" on public.community_maps for insert
       : isArc ? '#0e1b26'
       : isTac ? '#34e09e'
       : '#04100f';
-    const borderW = isHoi ? '1.35' : isAnt ? '1.3' : isReal ? '1.15' : isTac ? '0.85' : '1.0';
+    const borderW = isHoi ? '1.35' : isAnt ? '1.3' : isReal ? '1.05' : isTac ? '0.85' : '1.0';
     const ownGlow = isHoi ? '#e8be66' : isAnt ? '#b54524' : isArc ? '#8cd8ff' : isTac ? '#f0b347' : '#ffe588';
 
     const clipId = `tpClip_${id}`;
     const c2ClipId = `tpC2_${id}`;
     const c3ClipId = `tpC3_${id}`;
-    const landFillOpacity = isTac ? '0.68' : '0.84';
+    const landFillOpacity = isTac ? '0.68' : (isReal || isArc) ? '0.32' : '0.84';
 
     const landShapes = isHoi
       ? `
-        <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="#232930" fill-opacity="0.96"/>
-        <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="#1e242b"/>
+        <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="#232930" fill-opacity="0.72"/>
         <g clip-path="url(#${c2ClipId})">
-          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="${c2}" fill-opacity="0.38"/>
+          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="${c2}" fill-opacity="0.44"/>
           <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="#c9729a" stroke-width="8" stroke-opacity="0.48" stroke-linejoin="round"/>
-          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="#ea9ec1" stroke-width="2.4" stroke-opacity="0.88" stroke-linejoin="round"/>
+          <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="#ea9ec1" stroke-width="2.2" stroke-opacity="0.9" stroke-linejoin="round"/>
         </g>
-        <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="#1e242b"/>
         <g clip-path="url(#${c3ClipId})">
-          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="${c3}" fill-opacity="0.38"/>
+          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="${c3}" fill-opacity="0.44"/>
           <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="none" stroke="#c7a05a" stroke-width="8" stroke-opacity="0.48" stroke-linejoin="round"/>
-          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="none" stroke="#e8c37d" stroke-width="2.4" stroke-opacity="0.88" stroke-linejoin="round"/>
+          <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="none" stroke="#e8c37d" stroke-width="2.2" stroke-opacity="0.9" stroke-linejoin="round"/>
         </g>
       `
       : `
@@ -12333,8 +12463,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
 
     const landTexOverlay = isReal
       ? `<g clip-path="url(#${clipId})">
-           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.78" style="mix-blend-mode:overlay"/>
-           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.34" style="mix-blend-mode:multiply"/>
+           <image href="./src/assets/images/earth_realistic_hillshade.jpg" x="-175" y="-12" width="380" height="210" preserveAspectRatio="xMidYMid slice" opacity="0.54" style="mix-blend-mode:multiply"/>
          </g>`
       : isAnt
         ? `<g clip-path="url(#${clipId})">
@@ -12342,7 +12471,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
            </g>`
         : isArc
           ? `<g clip-path="url(#${clipId})">
-               <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.6" style="mix-blend-mode:soft-light"/>
+               <image href="./src/assets/images/earth_realistic_hillshade.jpg" x="-175" y="-12" width="380" height="210" preserveAspectRatio="xMidYMid slice" opacity="0.48" style="mix-blend-mode:multiply"/>
              </g>`
           : isTac
             ? `<g clip-path="url(#${clipId})">
@@ -12350,19 +12479,19 @@ create policy "Public insert community_maps" on public.community_maps for insert
                </g>`
             : '';
 
-    const coastGlowColor = isReal ? 'rgba(82,194,232,0.42)'
+    const coastGlowColor = isReal ? 'rgba(82,206,245,0.42)'
       : isHoi ? 'rgba(92,152,202,0.34)'
       : isAnt ? 'rgba(94,62,34,0.28)'
       : isArc ? 'rgba(182,232,255,0.46)'
       : isTac ? 'rgba(46,232,162,0.48)'
       : '';
     const coastGlow = coastGlowColor
-      ? `<path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z" fill="none" stroke="${coastGlowColor}" stroke-width="3.6" stroke-linejoin="round"/>`
+      ? `<path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z" fill="none" stroke="${coastGlowColor}" stroke-width="3.2" stroke-linejoin="round"/>`
       : '';
 
     const hoi4Labels = isHoi
-      ? `<text x="103" y="34" text-anchor="middle" font-size="8.2" font-family="Segoe UI, system-ui, sans-serif" font-weight="800" letter-spacing="1.2" fill="rgba(246,242,234,0.92)" stroke="rgba(11,14,18,0.94)" stroke-width="1.8" paint-order="stroke fill" transform="rotate(-11 103 34)">POLAND</text>
-         <text x="144" y="40" text-anchor="middle" font-size="5.6" font-family="Segoe UI, system-ui, sans-serif" font-weight="800" letter-spacing="0.8" fill="rgba(246,242,234,0.9)" stroke="rgba(11,14,18,0.94)" stroke-width="1.3" paint-order="stroke fill" transform="rotate(14 144 40)">ROMANIA</text>`
+      ? `<text x="103" y="34" text-anchor="middle" font-size="8.2" font-family="Cinzel, Georgia, serif" font-weight="700" letter-spacing="1.2" fill="rgba(255,255,255,0.74)" stroke="rgba(8,12,16,0.78)" stroke-width="1.2" paint-order="stroke fill" transform="rotate(-11 103 34)">POLAND</text>
+         <text x="144" y="40" text-anchor="middle" font-size="5.4" font-family="Cinzel, Georgia, serif" font-weight="700" letter-spacing="0.8" fill="rgba(255,255,255,0.72)" stroke="rgba(8,12,16,0.78)" stroke-width="0.9" paint-order="stroke fill" transform="rotate(14 144 40)">ROMANIA</text>`
       : '';
 
     const hudRight = isHoi
