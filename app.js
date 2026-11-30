@@ -430,6 +430,7 @@
     worldEventLastActiveId: null,
     worldEventNoneStreak: 1,
     soundMuted: (() => { try { return localStorage.getItem('aow_sound_muted') === '1'; } catch { return false; } })(),
+    theme: (() => { try { const t = localStorage.getItem('aow_theme_v1'); return (t === 'hoi4' || t === 'realistic') ? t : 'classic'; } catch { return 'classic'; } })(),
     log: [],
     projection: null,
     pathGen: null,
@@ -471,8 +472,11 @@
   const ghostG = $('#ghostLayer');
   const provHover = $('#provHover');
   const provSel = $('#provSel');
+  const seaRect = $('#sea');
+  const seaTexPath = $('#seaTexture');
   const bordersPath = $('#borders');
   const coastlinePath = $('#coastline');
+  const coastlineGlowPath = $('#coastlineGlow');
   const ownOutlinePath = $('#ownOutline');
   const ownMaskCut = $('#ownMaskCut');
   const allyOutlinePath = $('#allyOutline');
@@ -1599,7 +1603,9 @@
     S.pathGen = d3.geoPath(S.projection);
 
     $('#graticule').setAttribute('d', S.pathGen(d3.geoGraticule10()));
-    $('#sphere').setAttribute('d', S.pathGen({ type: 'Sphere' }));
+    const sphereD = S.pathGen({ type: 'Sphere' }) || '';
+    $('#sphere').setAttribute('d', sphereD);
+    if (seaTexPath) seaTexPath.setAttribute('d', sphereD);
 
     // precompute projected path segments for live border updates
     for (const e of S.sharedEdges) {
@@ -1632,8 +1638,13 @@
     }
     baseG.appendChild(bfrag);
 
-    if (topo.objects.land && coastlinePath) {
-      coastlinePath.setAttribute('d', S.pathGen(topojson.mesh(topo, topo.objects.land)) || '');
+    if (topo.objects.land) {
+      const landMeshD = S.pathGen(topojson.mesh(topo, topo.objects.land)) || '';
+      const landFillD = S.pathGen(topojson.feature(topo, topo.objects.land)) || '';
+      const landClip = $('#worldLandClipPath');
+      if (landClip) landClip.setAttribute('d', landFillD);
+      if (coastlinePath) coastlinePath.setAttribute('d', landMeshD);
+      if (coastlineGlowPath) coastlineGlowPath.setAttribute('d', landMeshD);
     }
     rebuildBorders();
 
@@ -8296,6 +8307,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
     }
     renderAccountChrome();
+    if (acct?.theme) applyTheme(acct.theme, false);
     if (typeof refreshReplayMenuUI === 'function') refreshReplayMenuUI();
   }
 
@@ -11976,11 +11988,213 @@ create policy "Public insert community_maps" on public.community_maps for insert
     }
   }
 
+  /* ---------------- visual themes & settings ---------------- */
+  const THEME_KEY = 'aow_theme_v1';
+  const THEME_DEFS = [
+    {
+      id: 'classic',
+      name: 'Classic',
+      tag: 'Default',
+      desc: 'Dark war-room cartography with deep teal oceans, gold borders, and clean command panels.',
+      seaFill: 'url(#seaGlow)',
+    },
+    {
+      id: 'hoi4',
+      name: 'Hearts of Iron IV',
+      tag: 'Grand Strategy',
+      desc: '1940s steel & brass command table, bold black political borders, and tactical division counters.',
+      seaFill: 'url(#hoi4SeaGlow)',
+    },
+    {
+      id: 'realistic',
+      name: 'Realistic',
+      tag: 'Terrain Textures',
+      desc: 'Satellite mountain relief, forests, coastal ocean shelves, and deep bathymetric sea textures.',
+      seaFill: 'url(#realisticSeaGlow)',
+    },
+  ];
+
+  const normalizeThemeId = (id) => (id === 'hoi4' || id === 'realistic' ? id : 'classic');
+  const getThemeDef = (id) => THEME_DEFS.find((t) => t.id === normalizeThemeId(id)) || THEME_DEFS[0];
+
+  function applyTheme(themeId, persist = true) {
+    const id = normalizeThemeId(themeId);
+    const def = getThemeDef(id);
+    S.theme = id;
+    document.body.classList.remove('theme-classic', 'theme-hoi4', 'theme-realistic');
+    document.body.classList.add(`theme-${id}`);
+    if (seaRect) seaRect.setAttribute('fill', def.seaFill);
+    const metaEl = $('#btnSettingsMeta');
+    if (metaEl) metaEl.textContent = `Theme: ${def.name}`;
+    if (persist) {
+      try { localStorage.setItem(THEME_KEY, id); } catch {}
+      if (currentAccount) {
+        currentAccount.theme = id;
+        const store = readAccountsStore();
+        if (store[currentAccount.id]) {
+          store[currentAccount.id].theme = id;
+          writeAccountsStore(store);
+        }
+      }
+    }
+  }
+
+  function buildThemePreviewHtml(id) {
+    const isHoi = id === 'hoi4';
+    const isReal = id === 'realistic';
+    const seaBg = isReal
+      ? `<rect width="180" height="82" fill="#09243d"/>
+         <image href="./src/assets/images/realistic_ocean_tex_1796045753987.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.72" style="mix-blend-mode:lighten"/>`
+      : isHoi
+        ? `<rect width="180" height="82" fill="#172430"/>
+           <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.22" style="mix-blend-mode:overlay"/>`
+        : `<rect width="180" height="82" fill="#0a1517"/>`;
+
+    const gridColor = isReal ? 'rgba(125,188,232,0.16)' : isHoi ? 'rgba(130,158,182,0.2)' : '#173034';
+    const c1 = isHoi ? '#566b4c' : isReal ? '#4a7a56' : '#3d705d';
+    const c2 = isHoi ? '#807043' : isReal ? '#8b7341' : '#8e6d37';
+    const c3 = isHoi ? '#703b39' : isReal ? '#874c45' : '#834541';
+    const borderStroke = isHoi ? '#07090b' : isReal ? '#0b1216' : '#04100f';
+    const borderW = isHoi ? '1.8' : isReal ? '1.15' : '1.0';
+    const ownGlow = isHoi ? '#f2c96b' : '#ffe588';
+
+    const clipId = `tpClip_${id}`;
+    const landShapes = `
+      <path d="M18,16 L68,12 L84,29 L73,56 L36,64 L16,44 Z" fill="${c1}" fill-opacity="0.82"/>
+      <path d="M68,12 L124,14 L132,38 L108,65 L73,56 L84,29 Z" fill="${c2}" fill-opacity="0.88"/>
+      <path d="M124,14 L164,22 L158,58 L128,67 L108,65 L132,38 Z" fill="${c3}" fill-opacity="0.8"/>
+    `;
+
+    const landTexOverlay = isReal
+      ? `<g clip-path="url(#${clipId})">
+           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.78" style="mix-blend-mode:overlay"/>
+           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.34" style="mix-blend-mode:multiply"/>
+         </g>`
+      : isHoi
+        ? `<g clip-path="url(#${clipId})">
+             <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.58" style="mix-blend-mode:overlay"/>
+           </g>`
+        : '';
+
+    const coastGlow = isReal
+      ? `<path d="M18,16 L68,12 L124,14 L164,22 L158,58 L128,67 L108,65 L73,56 L36,64 L16,44 Z" fill="none" stroke="rgba(82,194,232,0.42)" stroke-width="3.4" stroke-linejoin="round"/>`
+      : '';
+
+    return `
+      <div class="theme-preview-box">
+        <div class="tp-hud ${id}">
+          <span>Atlas of War</span>
+          <span class="tp-hud-gold">240 Res</span>
+        </div>
+        <div class="tp-map">
+          <svg viewBox="0 0 180 82" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <clipPath id="${clipId}">
+                <path d="M18,16 L68,12 L124,14 L164,22 L158,58 L128,67 L108,65 L73,56 L36,64 L16,44 Z"/>
+              </clipPath>
+            </defs>
+            ${seaBg}
+            <path d="M0,27 H180 M0,54 H180 M45,0 V82 M90,0 V82 M135,0 V82" stroke="${gridColor}" stroke-width="0.5" fill="none"/>
+            ${coastGlow}
+            ${landShapes}
+            ${landTexOverlay}
+            <path d="M18,16 L68,12 L124,14 L164,22 L158,58 L128,67 L108,65 L73,56 L36,64 L16,44 Z M68,12 L84,29 L73,56 M124,14 L132,38 L108,65" fill="none" stroke="${borderStroke}" stroke-width="${borderW}" stroke-linejoin="round"/>
+            <path d="M68,12 L124,14 L132,38 L108,65 L73,56 L84,29 Z" fill="none" stroke="${ownGlow}" stroke-width="1.35" stroke-linejoin="round"/>
+            <circle cx="96" cy="34" r="3.2" fill="#f4e6c4" stroke="#d8a648" stroke-width="1"/>
+            <rect x="97" y="42" width="22" height="12" rx="${isHoi ? '0.6' : '2'}" fill="${isHoi ? '#15181c' : '#050c0d'}" stroke="${isHoi ? '#cfa146' : '#d8a648'}" stroke-width="1"/>
+            <text x="108" y="50.5" text-anchor="middle" font-size="6.8" font-family="IBM Plex Mono, monospace" font-weight="600" fill="#ece5d5">12k</text>
+          </svg>
+        </div>
+      </div>`;
+  }
+
+  function openSettingsModal() {
+    const card = el('div', 'modal-card settings-card');
+    card.innerHTML = `
+      <div class="mc-head">
+        <div>
+          <h2>Settings</h2>
+          <p>Visual themes, map textures &amp; audio preferences</p>
+        </div>
+        <button type="button" class="mc-close" data-close aria-label="Close">×</button>
+      </div>
+      <div class="mc-body">
+        <div class="settings-section">
+          <span class="settings-label">Game Theme</span>
+          <p class="settings-sub">Click a preview below to switch how the map, borders, HUD, and units look right away.</p>
+          <div class="theme-grid" id="themeGrid"></div>
+        </div>
+        <div class="settings-section">
+          <span class="settings-label">Audio</span>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <strong>Sound Effects</strong>
+              <span id="settingsSfxDesc">${S.soundMuted ? 'Muted — silent UI & combat' : 'On — combat, trade, diplomacy & UI audio'}</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="settingsSfxBtn">${S.soundMuted ? 'Sound: Off' : 'Sound: On'}</button>
+          </div>
+        </div>
+      </div>
+      <div class="mc-actions">
+        <button type="button" class="btn btn-ghost" id="settingsResetThemeBtn">Reset Classic</button>
+        <button type="button" class="btn btn-primary" data-close>Done</button>
+      </div>
+    `;
+
+    const grid = card.querySelector('#themeGrid');
+    const renderCards = () => {
+      grid.textContent = '';
+      for (const t of THEME_DEFS) {
+        const active = S.theme === t.id;
+        const btn = el('button', `theme-card${active ? ' active' : ''}`);
+        btn.type = 'button';
+        btn.dataset.themeId = t.id;
+        btn.innerHTML = `
+          ${buildThemePreviewHtml(t.id)}
+          <div class="theme-card-head">
+            <span class="theme-card-title">${esc(t.name)}</span>
+            <span class="theme-card-state">${active ? 'Active' : esc(t.tag)}</span>
+          </div>
+          <p class="theme-card-desc">${esc(t.desc)}</p>
+        `;
+        btn.addEventListener('click', () => {
+          applyTheme(t.id, true);
+          SFX.click();
+          renderCards();
+          toast(`Theme: ${t.name}`, 'ok');
+        });
+        grid.appendChild(btn);
+      }
+      const resetBtn = card.querySelector('#settingsResetThemeBtn');
+      if (resetBtn) resetBtn.disabled = S.theme === 'classic';
+    };
+    renderCards();
+
+    const sfxBtn = card.querySelector('#settingsSfxBtn');
+    const sfxDesc = card.querySelector('#settingsSfxDesc');
+    sfxBtn?.addEventListener('click', () => {
+      toggleSoundMute();
+      sfxBtn.textContent = S.soundMuted ? 'Sound: Off' : 'Sound: On';
+      if (sfxDesc) sfxDesc.textContent = S.soundMuted ? 'Muted — silent UI & combat' : 'On — combat, trade, diplomacy & UI audio';
+      if (!S.soundMuted) SFX.click();
+    });
+
+    card.querySelector('#settingsResetThemeBtn')?.addEventListener('click', () => {
+      applyTheme('classic', true);
+      SFX.click();
+      renderCards();
+      toast('Theme reset to Classic', 'ok');
+    });
+
+    openModal(card);
+  }
+
   /* ---------------- boot ---------------- */
   function boot() {
     initData();
     initMap();
     recomputeCountryNb();
+    applyTheme(S.theme, false);
     // Main menu first — fully cover the screen
     document.body.classList.add('menu-open');
     document.body.classList.remove('setup-open');
@@ -11994,6 +12208,8 @@ create policy "Public insert community_maps" on public.community_maps for insert
     syncSoundButton();
     syncWorldEventsToggle(S.worldEventsEnabled);
     refreshReplayMenuUI();
+    $('#settingsHudBtn')?.addEventListener('click', () => { SFX.click(); openSettingsModal(); });
+    $('#btnSettings')?.addEventListener('click', () => { SFX.click(); openSettingsModal(); });
     $('#soundBtn')?.addEventListener('click', toggleSoundMute);
     $('#worldEventsOpt')?.addEventListener('change', (e) => syncWorldEventsToggle(e.target.checked));
     $('#setupWorldEventsOpt')?.addEventListener('change', (e) => syncWorldEventsToggle(e.target.checked));
@@ -12296,6 +12512,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         openFlagEditor, serializeCurrentMap, applyCustomMap, resetToDefaultWorld,
         openCommunityMenu, fetchCommunityMaps, publishEditorMap,
         openAccountModal, openSavedMapsModal, saveEditorMapToAccount, exportEditorMapFile,
+        THEME_DEFS, applyTheme, openSettingsModal,
       };
     }
   }

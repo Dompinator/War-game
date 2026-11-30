@@ -2921,6 +2921,10 @@ body.replay-mode .hud {
   backdrop-filter: blur(8px);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
 }
+.replay-bar[hidden],
+body:not(.replay-mode) #replayBar {
+  display: none !important;
+}
 .replay-bar-top {
   display: flex;
   align-items: center;
@@ -3144,6 +3148,404 @@ body.replay-mode .hud {
   color: var(--paper);
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
+}
+
+/* ============ Visual Themes & Settings Modal ============ */
+.btn-settings-hud {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex: 0 0 auto;
+  border-color: var(--line-strong);
+  color: var(--paper-dim);
+  background: rgba(255, 255, 255, 0.03);
+}
+.btn-settings-hud:hover:not(:disabled) {
+  border-color: var(--gold-line);
+  color: var(--gold);
+  background: var(--gold-soft);
+}
+.btn-settings-menu {
+  flex-direction: column;
+  height: auto;
+  min-height: 44px;
+  padding: 6px 14px;
+  gap: 2px;
+}
+.btn-settings-menu span {
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--paper);
+}
+.btn-settings-menu small {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.sea-texture,
+.land-texture,
+.land-shading,
+.coastline-glow {
+  display: none;
+  pointer-events: none;
+}
+
+/* --- Theme: Hearts of Iron IV --- */
+body.theme-hoi4 {
+  --ink: #101316;
+  --ink-2: #15191d;
+  --sea: #16232f;
+  --panel: #1a1f24;
+  --panel-2: #232931;
+  --line: rgba(208, 178, 114, 0.16);
+  --line-strong: rgba(208, 178, 114, 0.34);
+  --paper: #ebe4d1;
+  --paper-dim: #c7bfa9;
+  --gold: #cfa146;
+  --gold-soft: rgba(207, 161, 70, 0.16);
+  --gold-line: rgba(207, 161, 70, 0.56);
+  --muted: #9aa3aa;
+  --muted-dim: #79838b;
+  --danger: #c6473a;
+  --ally: #68a472;
+  --own: #d8ac4e;
+  --radius: 2px;
+}
+body.theme-hoi4 #app {
+  background: radial-gradient(1100px 560px at 20% -10%, rgba(56, 68, 82, 0.32), transparent 72%), var(--ink);
+}
+body.theme-hoi4 .hud {
+  background: linear-gradient(180deg, #272d34 0%, #191e23 72%, #13171b 100%);
+  border-bottom: 2px solid #8a6e37;
+  box-shadow: inset 0 -1px 0 rgba(255, 224, 155, 0.14), 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+body.theme-hoi4 .stat {
+  border-left: 1px solid rgba(255, 255, 255, 0.06);
+  padding-left: 12px;
+}
+body.theme-hoi4 .stat:first-child { border-left: 0; padding-left: 0; }
+body.theme-hoi4 .rail {
+  background: linear-gradient(180deg, #1d2228, #13171b);
+  border-left: 2px solid #6b562d;
+}
+body.theme-hoi4 .dispatch {
+  background: rgba(13, 16, 19, 0.88);
+  border-top: 1px solid rgba(207, 161, 70, 0.28);
+}
+body.theme-hoi4 .btn {
+  background: linear-gradient(180deg, #2d343d, #20262d);
+  border-color: #4c5560;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+body.theme-hoi4 .btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #37404b, #262d35);
+  border-color: #8a6e37;
+}
+body.theme-hoi4 .btn-primary {
+  background: linear-gradient(180deg, #dfb357, #ab7e28);
+  border-color: #ecc878;
+  color: #1a1306;
+}
+body.theme-hoi4 .btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #eac26b, #bd8d31);
+}
+body.theme-hoi4 .menu-card,
+body.theme-hoi4 .modal-card,
+body.theme-hoi4 .modal-inner,
+body.theme-hoi4 .community-card {
+  background: linear-gradient(180deg, #22272e, #15191e);
+  border: 1px solid #8a6e37;
+  box-shadow: inset 0 1px 0 rgba(255, 224, 155, 0.1), 0 28px 70px rgba(0, 0, 0, 0.7);
+}
+body.theme-hoi4 .main-menu,
+body.theme-hoi4 .multi-menu {
+  background: radial-gradient(circle at 50% 35%, #1d242c, #0f1317 75%);
+}
+body.theme-hoi4 .sea-texture {
+  display: block;
+  fill: url(#hoi4PaperTex);
+  opacity: 0.24;
+  mix-blend-mode: overlay;
+}
+body.theme-hoi4 .land-texture {
+  display: block;
+  fill: url(#hoi4PaperTex);
+  opacity: 0.56;
+  mix-blend-mode: overlay;
+}
+body.theme-hoi4 #countryBase,
+body.theme-hoi4 #provinces {
+  filter: saturate(0.84) contrast(1.08);
+}
+body.theme-hoi4 #graticule {
+  stroke: rgba(128, 156, 180, 0.22);
+  stroke-width: 0.45;
+}
+body.theme-hoi4 #sphere {
+  stroke: #7a6234;
+  stroke-width: 1.1;
+}
+body.theme-hoi4 #borders {
+  stroke: #07090b;
+  stroke-width: 1.45;
+}
+body.theme-hoi4 #coastline {
+  stroke: #080d12;
+  stroke-width: 0.95;
+}
+body.theme-hoi4 #provinces path.prov {
+  stroke: rgba(10, 14, 18, 0.42);
+}
+body.theme-hoi4 .own-outline {
+  stroke: #f2c96b;
+  stroke-width: 3.8;
+  filter: drop-shadow(0 0 2px rgba(242, 201, 107, 0.78));
+}
+body.theme-hoi4 .army-mark .flagback {
+  fill: #15181c;
+  stroke: #cfa146;
+}
+
+/* --- Theme: Realistic --- */
+body.theme-realistic {
+  --ink: #07111b;
+  --ink-2: #0a1826;
+  --sea: #082036;
+  --panel: #0a1724;
+  --panel-2: #102336;
+  --line: rgba(125, 184, 224, 0.16);
+  --line-strong: rgba(125, 184, 224, 0.3);
+  --paper: #edf3f8;
+  --paper-dim: #bfd0de;
+  --gold: #e5b659;
+  --gold-soft: rgba(229, 182, 89, 0.16);
+  --gold-line: rgba(229, 182, 89, 0.5);
+  --muted: #8ea7bd;
+  --muted-dim: #6f89a0;
+  --danger: #df6c5b;
+  --ally: #5bc79d;
+  --own: #e5b659;
+}
+body.theme-realistic #app {
+  background: radial-gradient(1200px 620px at 20% -10%, rgba(28, 76, 120, 0.34), transparent 72%), var(--ink);
+}
+body.theme-realistic .hud {
+  background: linear-gradient(180deg, rgba(11, 27, 43, 0.98), rgba(6, 16, 26, 0.94));
+  border-bottom-color: rgba(125, 184, 224, 0.28);
+}
+body.theme-realistic .rail {
+  background: linear-gradient(180deg, #0b1927, #07121d);
+  border-left-color: rgba(125, 184, 224, 0.28);
+}
+body.theme-realistic .dispatch {
+  background: rgba(5, 13, 21, 0.72);
+}
+body.theme-realistic .menu-card,
+body.theme-realistic .modal-card,
+body.theme-realistic .modal-inner,
+body.theme-realistic .community-card {
+  background: linear-gradient(180deg, #0d1f30, #07131e);
+  border-color: rgba(125, 184, 224, 0.3);
+}
+body.theme-realistic .main-menu,
+body.theme-realistic .multi-menu {
+  background: radial-gradient(circle at 50% 35%, #0c2238, #050f19 75%);
+}
+body.theme-realistic .sea-texture {
+  display: block;
+  fill: url(#realisticOceanTex);
+  opacity: 0.74;
+  mix-blend-mode: lighten;
+}
+body.theme-realistic .land-texture {
+  display: block;
+  fill: url(#realisticLandTex);
+  opacity: 0.76;
+  mix-blend-mode: overlay;
+}
+body.theme-realistic .land-shading {
+  display: block;
+  fill: url(#realisticLandTex);
+  opacity: 0.34;
+  mix-blend-mode: multiply;
+}
+body.theme-realistic .coastline-glow {
+  display: block;
+  stroke: rgba(82, 194, 232, 0.34);
+  stroke-width: 2.8;
+  vector-effect: non-scaling-stroke;
+}
+body.theme-realistic #coastline {
+  stroke: rgba(7, 16, 22, 0.92);
+  stroke-width: 0.9;
+}
+body.theme-realistic #borders {
+  stroke: rgba(10, 16, 20, 0.88);
+  stroke-width: 1.05;
+}
+body.theme-realistic #graticule {
+  stroke: rgba(125, 188, 232, 0.16);
+}
+body.theme-realistic #sphere {
+  stroke: rgba(125, 194, 235, 0.42);
+  stroke-width: 1;
+}
+body.theme-realistic #provinces path.prov {
+  stroke: rgba(235, 245, 255, 0.18);
+}
+
+/* --- Settings Modal & Theme Preview Cards --- */
+.modal-card.settings-card {
+  width: min(820px, 100%);
+}
+.settings-section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+.settings-section:first-of-type {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-label {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--gold);
+  margin-bottom: 4px;
+}
+.settings-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+}
+@media (max-width: 740px) {
+  .theme-grid { grid-template-columns: 1fr; }
+}
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  text-align: left;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--paper);
+  cursor: pointer;
+  transition: border-color 160ms var(--ease), background 160ms var(--ease), transform 140ms var(--ease);
+}
+.theme-card:hover {
+  border-color: var(--gold-line);
+  background: rgba(255, 255, 255, 0.05);
+  transform: translateY(-2px);
+}
+.theme-card.active {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  box-shadow: 0 0 0 1px var(--gold-line);
+}
+.theme-preview-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 2px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+}
+.tp-hud {
+  height: 18px;
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  flex: 0 0 auto;
+}
+.tp-hud.classic {
+  background: #071213;
+  border-bottom: 1px solid rgba(148, 190, 182, 0.25);
+  color: #ece5d5;
+}
+.tp-hud.hoi4 {
+  background: linear-gradient(180deg, #272d34, #171b20);
+  border-bottom: 1.5px solid #8a6e37;
+  color: #ebe4d1;
+}
+.tp-hud.realistic {
+  background: linear-gradient(180deg, #0b1b2b, #07121d);
+  border-bottom: 1px solid rgba(125, 184, 224, 0.28);
+  color: #edf3f8;
+}
+.tp-hud-gold { color: #d8a648; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tp-map {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.tp-map svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.theme-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.theme-card-title {
+  font-family: 'Instrument Serif', Georgia, serif;
+  font-size: 20px;
+  line-height: 1.1;
+  color: var(--paper);
+}
+.theme-card-state {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.theme-card.active .theme-card-state {
+  color: var(--gold);
+  font-weight: 600;
+}
+.theme-card-desc {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.02);
+}
+.settings-row-info strong {
+  display: block;
+  font-size: 13px;
+  color: var(--paper);
+}
+.settings-row-info span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 
