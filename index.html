@@ -96,6 +96,21 @@
             <stop offset="58%" stop-color="#0a243d" />
             <stop offset="100%" stop-color="#051322" />
           </radialGradient>
+          <radialGradient id="antiqueSeaGlow" cx="50%" cy="46%" r="74%">
+            <stop offset="0%" stop-color="#dfd0aa" />
+            <stop offset="65%" stop-color="#cfb989" />
+            <stop offset="100%" stop-color="#b79f6d" />
+          </radialGradient>
+          <radialGradient id="arcticSeaGlow" cx="50%" cy="44%" r="74%">
+            <stop offset="0%" stop-color="#173348" />
+            <stop offset="58%" stop-color="#0f2333" />
+            <stop offset="100%" stop-color="#091521" />
+          </radialGradient>
+          <radialGradient id="tacticalSeaGlow" cx="50%" cy="45%" r="72%">
+            <stop offset="0%" stop-color="#061411" />
+            <stop offset="62%" stop-color="#030b09" />
+            <stop offset="100%" stop-color="#020605" />
+          </radialGradient>
           <pattern id="realisticLandTex" patternUnits="userSpaceOnUse" width="120" height="67.5">
             <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="120" height="67.5" preserveAspectRatio="xMidYMid slice" />
           </pattern>
@@ -105,6 +120,22 @@
           <pattern id="hoi4PaperTex" patternUnits="userSpaceOnUse" width="160" height="90">
             <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="160" height="90" preserveAspectRatio="xMidYMid slice" />
           </pattern>
+          <pattern id="antiqueParchmentTex" patternUnits="userSpaceOnUse" width="220" height="124">
+            <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="220" height="124" preserveAspectRatio="xMidYMid slice" />
+          </pattern>
+          <pattern id="arcticGlacierTex" patternUnits="userSpaceOnUse" width="160" height="90">
+            <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="160" height="90" preserveAspectRatio="xMidYMid slice" />
+          </pattern>
+          <pattern id="tacticalGridTex" patternUnits="userSpaceOnUse" width="12" height="12">
+            <path d="M12 0 H0 V12" fill="none" stroke="rgba(46, 232, 162, 0.12)" stroke-width="0.45" />
+            <path d="M0 4 H12 M0 8 H12" fill="none" stroke="rgba(46, 232, 162, 0.05)" stroke-width="0.35" />
+          </pattern>
+          <filter id="hoi4Hillshade" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.065 0.09" numOctaves="4" seed="1939" result="reliefNoise" />
+            <feDiffuseLighting in="reliefNoise" lighting-color="#ffffff" surfaceScale="3.2" diffuseConstant="1.15" result="hillshade">
+              <feDistantLight azimuth="315" elevation="48" />
+            </feDiffuseLighting>
+          </filter>
           <clipPath id="worldLandClip">
             <path id="worldLandClipPath" d=""></path>
           </clipPath>
@@ -115,6 +146,7 @@
           <path id="graticule" fill="none" stroke="#173034" stroke-width="0.4"></path>
           <g id="countryBase"></g>
           <g id="provinces"></g>
+          <rect id="landRelief" class="land-relief" x="0" y="0" width="1000" height="552" clip-path="url(#worldLandClip)" filter="url(#hoi4Hillshade)" pointer-events="none"></rect>
           <rect id="landTexture" class="land-texture" x="0" y="0" width="1000" height="552" clip-path="url(#worldLandClip)" pointer-events="none"></rect>
           <rect id="landShading" class="land-shading" x="0" y="0" width="1000" height="552" clip-path="url(#worldLandClip)" pointer-events="none"></rect>
           <path id="provHover" class="prov-hover" fill="none" d=""></path>
@@ -229,10 +261,7 @@
         <button class="btn btn-primary btn-wide" id="btnMulti">Multiplayer</button>
         <button class="btn btn-ghost btn-wide" id="btnCommunity">Community</button>
         <button class="btn btn-ghost btn-wide" id="btnEditor">Map Editor</button>
-        <button class="btn btn-ghost btn-wide btn-settings-menu" id="btnSettings">
-          <span>Settings</span>
-          <small id="btnSettingsMeta">Theme: Classic</small>
-        </button>
+        <button class="btn btn-ghost btn-wide" id="btnSettings">Settings</button>
         <button class="btn btn-ghost btn-wide btn-replay-menu" id="btnReplay">
           <span>Watch Latest Replay</span>
           <small id="btnReplayMeta">No match recorded yet</small>

@@ -2509,8 +2509,10 @@
     if (baseG) baseG.style.display = directMode ? 'none' : '';
     for (const p of S.provs) paintOwner(p);
     if (!directMode) {
+      const baseOp = S.theme === 'hoi4' ? '0.46' : S.theme === 'tactical' ? '0.42' : '0.62';
+      const ownOp = S.theme === 'hoi4' ? '0.58' : S.theme === 'tactical' ? '0.62' : '0.8';
       for (const [cid, n] of S.nations) {
-        if (n.baseEl) n.baseEl.setAttribute('fill-opacity', S.phase === 'setup' ? '0.42' : cid === S.player ? '0.8' : '0.62');
+        if (n.baseEl) n.baseEl.setAttribute('fill-opacity', S.phase === 'setup' ? '0.42' : cid === S.player ? ownOp : baseOp);
       }
       if (S.phase === 'setup' && S.pick) {
         for (const [cid, n] of S.nations) if (n.baseEl) n.baseEl.setAttribute('fill-opacity', cid === S.pick ? '0.85' : '0.28');
@@ -11995,37 +11997,57 @@ create policy "Public insert community_maps" on public.community_maps for insert
       id: 'classic',
       name: 'Classic',
       tag: 'Default',
-      desc: 'Dark war-room cartography with deep teal oceans, gold borders, and clean command panels.',
+      desc: 'Dark teal oceans · gold borders',
       seaFill: 'url(#seaGlow)',
     },
     {
       id: 'hoi4',
-      name: 'Hearts of Iron IV',
+      name: 'Imperial Theme',
       tag: 'Grand Strategy',
-      desc: '1940s steel & brass command table, bold black political borders, and tactical division counters.',
+      desc: 'Steel brass HUD · 3D relief · border ribbons',
       seaFill: 'url(#hoi4SeaGlow)',
     },
     {
       id: 'realistic',
       name: 'Realistic',
       tag: 'Terrain Textures',
-      desc: 'Satellite mountain relief, forests, coastal ocean shelves, and deep bathymetric sea textures.',
+      desc: 'Satellite relief · bathymetric oceans',
       seaFill: 'url(#realisticSeaGlow)',
     },
+    {
+      id: 'antique',
+      name: 'Antique Atlas',
+      tag: 'Cartography',
+      desc: 'Aged parchment · sepia ink · mahogany',
+      seaFill: 'url(#antiqueSeaGlow)',
+    },
+    {
+      id: 'arctic',
+      name: 'Arctic Command',
+      tag: 'Polar Frost',
+      desc: 'Glacial terrain · frost shelves · titanium',
+      seaFill: 'url(#arcticSeaGlow)',
+    },
+    {
+      id: 'tactical',
+      name: 'War Room CRT',
+      tag: 'Radar Ops',
+      desc: 'Phosphor grid · vector coastlines',
+      seaFill: 'url(#tacticalSeaGlow)',
+    },
   ];
-
-  const normalizeThemeId = (id) => (id === 'hoi4' || id === 'realistic' ? id : 'classic');
+  const VALID_THEMES = new Set(THEME_DEFS.map((t) => t.id));
+  const normalizeThemeId = (id) => (VALID_THEMES.has(id) ? id : 'classic');
   const getThemeDef = (id) => THEME_DEFS.find((t) => t.id === normalizeThemeId(id)) || THEME_DEFS[0];
 
   function applyTheme(themeId, persist = true) {
     const id = normalizeThemeId(themeId);
     const def = getThemeDef(id);
     S.theme = id;
-    document.body.classList.remove('theme-classic', 'theme-hoi4', 'theme-realistic');
+    for (const tid of VALID_THEMES) document.body.classList.remove(`theme-${tid}`);
     document.body.classList.add(`theme-${id}`);
     if (seaRect) seaRect.setAttribute('fill', def.seaFill);
-    const metaEl = $('#btnSettingsMeta');
-    if (metaEl) metaEl.textContent = `Theme: ${def.name}`;
+    if (S.provs && S.provs.length) paint();
     if (persist) {
       try { localStorage.setItem(THEME_KEY, id); } catch {}
       if (currentAccount) {
@@ -12039,71 +12061,152 @@ create policy "Public insert community_maps" on public.community_maps for insert
     }
   }
 
-  function buildThemePreviewHtml(id) {
+  function buildThemePreviewHtml(t, active) {
+    const id = t.id;
     const isHoi = id === 'hoi4';
     const isReal = id === 'realistic';
-    const seaBg = isReal
-      ? `<rect width="180" height="82" fill="#09243d"/>
-         <image href="./src/assets/images/realistic_ocean_tex_1796045753987.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.72" style="mix-blend-mode:lighten"/>`
-      : isHoi
-        ? `<rect width="180" height="82" fill="#172430"/>
-           <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.22" style="mix-blend-mode:overlay"/>`
-        : `<rect width="180" height="82" fill="#0a1517"/>`;
+    const isAnt = id === 'antique';
+    const isArc = id === 'arctic';
+    const isTac = id === 'tactical';
 
-    const gridColor = isReal ? 'rgba(125,188,232,0.16)' : isHoi ? 'rgba(130,158,182,0.2)' : '#173034';
-    const c1 = isHoi ? '#566b4c' : isReal ? '#4a7a56' : '#3d705d';
-    const c2 = isHoi ? '#807043' : isReal ? '#8b7341' : '#8e6d37';
-    const c3 = isHoi ? '#703b39' : isReal ? '#874c45' : '#834541';
-    const borderStroke = isHoi ? '#07090b' : isReal ? '#0b1216' : '#04100f';
-    const borderW = isHoi ? '1.8' : isReal ? '1.15' : '1.0';
-    const ownGlow = isHoi ? '#f2c96b' : '#ffe588';
+    const seaBg = isReal
+      ? `<rect width="180" height="92" fill="#09243d"/>
+         <image href="./src/assets/images/realistic_ocean_tex_1796045753987.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.72" style="mix-blend-mode:lighten"/>`
+      : isHoi
+        ? `<rect width="180" height="92" fill="#172430"/>
+           <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.24" style="mix-blend-mode:overlay"/>`
+        : isAnt
+          ? `<rect width="180" height="92" fill="#cfb989"/>
+             <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.76" style="mix-blend-mode:multiply"/>`
+          : isArc
+            ? `<rect width="180" height="92" fill="#11283b"/>
+               <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.24" style="mix-blend-mode:screen"/>`
+            : isTac
+              ? `<rect width="180" height="92" fill="#030b09"/>`
+              : `<rect width="180" height="92" fill="#0a1517"/>`;
+
+    const gridColor = isReal ? 'rgba(125,188,232,0.16)'
+      : isHoi ? 'rgba(130,158,182,0.18)'
+      : isAnt ? 'rgba(88,58,32,0.32)'
+      : isArc ? 'rgba(164,218,252,0.18)'
+      : isTac ? 'rgba(46,232,162,0.2)'
+      : '#173034';
+
+    const c1 = isHoi ? '#4f6848' : isReal ? '#4a7a56' : isAnt ? '#8fa176' : isArc ? '#5f8a99' : isTac ? '#1a5a44' : '#3d705d';
+    const c2 = isHoi ? '#8a7340' : isReal ? '#8b7341' : isAnt ? '#c39758' : isArc ? '#7896b2' : isTac ? '#635328' : '#8e6d37';
+    const c3 = isHoi ? '#783c3b' : isReal ? '#874c45' : isAnt ? '#a35d4c' : isArc ? '#8e6274' : isTac ? '#642c33' : '#834541';
+
+    const borderStroke = isHoi ? '#07090b'
+      : isReal ? '#0b1216'
+      : isAnt ? '#2a190d'
+      : isArc ? '#0e1b26'
+      : isTac ? '#34e09e'
+      : '#04100f';
+    const borderW = isHoi ? '1.6' : isAnt ? '1.3' : isReal ? '1.15' : isTac ? '0.85' : '1.0';
+    const ownGlow = isHoi ? '#f4cc6c' : isAnt ? '#b54524' : isArc ? '#8cd8ff' : isTac ? '#f0b347' : '#ffe588';
 
     const clipId = `tpClip_${id}`;
-    const landShapes = `
-      <path d="M18,16 L68,12 L84,29 L73,56 L36,64 L16,44 Z" fill="${c1}" fill-opacity="0.82"/>
-      <path d="M68,12 L124,14 L132,38 L108,65 L73,56 L84,29 Z" fill="${c2}" fill-opacity="0.88"/>
-      <path d="M124,14 L164,22 L158,58 L128,67 L108,65 L132,38 Z" fill="${c3}" fill-opacity="0.8"/>
-    `;
+    const reliefId = `tpRelief_${id}`;
+    const landFillOpacity = isHoi ? '0.62' : isTac ? '0.68' : '0.84';
+
+    const landShapes = isHoi
+      ? `
+        <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="${c1}" fill-opacity="${landFillOpacity}" stroke="#729666" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="${c2}" fill-opacity="${landFillOpacity}" stroke="#c9a554" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="${c3}" fill-opacity="${landFillOpacity}" stroke="#b35452" stroke-width="2.4" stroke-linejoin="round"/>
+      `
+      : `
+        <path d="M16,12 L68,9 L84,26 L73,53 L34,60 L14,40 Z" fill="${c1}" fill-opacity="${landFillOpacity}"/>
+        <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="${c2}" fill-opacity="${landFillOpacity}"/>
+        <path d="M126,11 L166,18 L160,54 L128,63 L108,61 L134,35 Z" fill="${c3}" fill-opacity="${landFillOpacity}"/>
+      `;
 
     const landTexOverlay = isReal
       ? `<g clip-path="url(#${clipId})">
-           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.78" style="mix-blend-mode:overlay"/>
-           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.34" style="mix-blend-mode:multiply"/>
+           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.78" style="mix-blend-mode:overlay"/>
+           <image href="./src/assets/images/realistic_terrain_tex_1796045752083.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.34" style="mix-blend-mode:multiply"/>
          </g>`
       : isHoi
         ? `<g clip-path="url(#${clipId})">
-             <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="82" preserveAspectRatio="xMidYMid slice" opacity="0.58" style="mix-blend-mode:overlay"/>
+             <rect x="0" y="0" width="180" height="92" filter="url(#${reliefId})" opacity="0.62" style="mix-blend-mode:overlay"/>
+             <image href="./src/assets/images/hoi4_tactical_paper_1796045753826.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.28" style="mix-blend-mode:multiply"/>
            </g>`
-        : '';
+        : isAnt
+          ? `<g clip-path="url(#${clipId})">
+               <image href="./src/assets/images/antique_parchment_tex_1796046247763.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.46" style="mix-blend-mode:multiply"/>
+             </g>`
+          : isArc
+            ? `<g clip-path="url(#${clipId})">
+                 <image href="./src/assets/images/arctic_glacier_tex_1796046247958.jpg" x="0" y="0" width="180" height="92" preserveAspectRatio="xMidYMid slice" opacity="0.6" style="mix-blend-mode:soft-light"/>
+               </g>`
+            : isTac
+              ? `<g clip-path="url(#${clipId})">
+                   <path d="M0,18 H180 M0,36 H180 M0,54 H180 M0,72 H180 M36,0 V92 M72,0 V92 M108,0 V92 M144,0 V92" stroke="rgba(46,232,162,0.16)" stroke-width="0.5"/>
+                 </g>`
+              : '';
 
-    const coastGlow = isReal
-      ? `<path d="M18,16 L68,12 L124,14 L164,22 L158,58 L128,67 L108,65 L73,56 L36,64 L16,44 Z" fill="none" stroke="rgba(82,194,232,0.42)" stroke-width="3.4" stroke-linejoin="round"/>`
+    const coastGlowColor = isReal ? 'rgba(82,194,232,0.42)'
+      : isHoi ? 'rgba(112,176,214,0.36)'
+      : isAnt ? 'rgba(94,62,34,0.28)'
+      : isArc ? 'rgba(182,232,255,0.46)'
+      : isTac ? 'rgba(46,232,162,0.48)'
       : '';
+    const coastGlow = coastGlowColor
+      ? `<path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z" fill="none" stroke="${coastGlowColor}" stroke-width="3.6" stroke-linejoin="round"/>`
+      : '';
+
+    const hudRight = isHoi
+      ? `<span class="tp-hud-stats"><span class="tp-hud-gold">240</span><span style="background:#3e6e36;border:1px solid #6ea362;color:#f1f6ec;padding:1px 4px;border-radius:1px;">Build</span></span>`
+      : `<span class="tp-hud-gold">240 Res</span>`;
+
+    const unitCounter = isHoi
+      ? `<g>
+           <rect x="96" y="34" width="24" height="12" rx="0.5" fill="#171b20" stroke="#c49b47" stroke-width="1"/>
+           <rect x="97.2" y="35.2" width="2" height="9.6" fill="#5da668"/>
+           <text x="109" y="42.4" text-anchor="middle" font-size="6.8" font-family="IBM Plex Mono, monospace" font-weight="600" fill="#f2ebd8">12k</text>
+         </g>`
+      : `<g>
+           <rect x="97" y="35" width="22" height="12" rx="2" fill="${isAnt ? '#24160d' : isTac ? '#04120c' : '#050c0d'}" stroke="${ownGlow}" stroke-width="1"/>
+           <text x="108" y="43.5" text-anchor="middle" font-size="6.8" font-family="IBM Plex Mono, monospace" font-weight="600" fill="#ece5d5">12k</text>
+         </g>`;
 
     return `
       <div class="theme-preview-box">
         <div class="tp-hud ${id}">
           <span>Atlas of War</span>
-          <span class="tp-hud-gold">240 Res</span>
+          ${hudRight}
         </div>
         <div class="tp-map">
-          <svg viewBox="0 0 180 82" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <svg viewBox="0 0 180 92" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
             <defs>
               <clipPath id="${clipId}">
-                <path d="M18,16 L68,12 L124,14 L164,22 L158,58 L128,67 L108,65 L73,56 L36,64 L16,44 Z"/>
+                <path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z"/>
               </clipPath>
+              ${isHoi ? `
+              <filter id="${reliefId}" x="0%" y="0%" width="100%" height="100%">
+                <feTurbulence type="fractalNoise" baseFrequency="0.16" numOctaves="3" seed="42" result="n"/>
+                <feDiffuseLighting in="n" lighting-color="#ffffff" surfaceScale="2.6" diffuseConstant="1.1">
+                  <feDistantLight azimuth="315" elevation="48"/>
+                </feDiffuseLighting>
+              </filter>` : ''}
             </defs>
             ${seaBg}
-            <path d="M0,27 H180 M0,54 H180 M45,0 V82 M90,0 V82 M135,0 V82" stroke="${gridColor}" stroke-width="0.5" fill="none"/>
+            <path d="M0,23 H180 M0,46 H180 M0,69 H180 M45,0 V92 M90,0 V92 M135,0 V92" stroke="${gridColor}" stroke-width="0.5" fill="none"/>
             ${coastGlow}
             ${landShapes}
             ${landTexOverlay}
-            <path d="M18,16 L68,12 L124,14 L164,22 L158,58 L128,67 L108,65 L73,56 L36,64 L16,44 Z M68,12 L84,29 L73,56 M124,14 L132,38 L108,65" fill="none" stroke="${borderStroke}" stroke-width="${borderW}" stroke-linejoin="round"/>
-            <path d="M68,12 L124,14 L132,38 L108,65 L73,56 L84,29 Z" fill="none" stroke="${ownGlow}" stroke-width="1.35" stroke-linejoin="round"/>
-            <circle cx="96" cy="34" r="3.2" fill="#f4e6c4" stroke="#d8a648" stroke-width="1"/>
-            <rect x="97" y="42" width="22" height="12" rx="${isHoi ? '0.6' : '2'}" fill="${isHoi ? '#15181c' : '#050c0d'}" stroke="${isHoi ? '#cfa146' : '#d8a648'}" stroke-width="1"/>
-            <text x="108" y="50.5" text-anchor="middle" font-size="6.8" font-family="IBM Plex Mono, monospace" font-weight="600" fill="#ece5d5">12k</text>
+            <path d="M16,12 L68,9 L126,11 L166,18 L160,54 L128,63 L108,61 L73,53 L34,60 L14,40 Z M68,9 L84,26 L73,53 M126,11 L134,35 L108,61" fill="none" stroke="${borderStroke}" stroke-width="${borderW}" stroke-linejoin="round"/>
+            <path d="M68,9 L126,11 L134,35 L108,61 L73,53 L84,26 Z" fill="none" stroke="${ownGlow}" stroke-width="1.3" stroke-linejoin="round"/>
+            <circle cx="96" cy="27" r="3" fill="#f4e6c4" stroke="${ownGlow}" stroke-width="1"/>
+            ${unitCounter}
           </svg>
+        </div>
+        <div class="theme-card-scrim">
+          <div class="theme-card-head">
+            <span class="theme-card-title">${esc(t.name)}</span>
+            <span class="theme-card-state">${active ? 'Active' : esc(t.tag)}</span>
+          </div>
+          <span class="theme-card-sub">${esc(t.desc)}</span>
         </div>
       </div>`;
   }
@@ -12121,7 +12224,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
       <div class="mc-body">
         <div class="settings-section">
           <span class="settings-label">Game Theme</span>
-          <p class="settings-sub">Click a preview below to switch how the map, borders, HUD, and units look right away.</p>
+          <p class="settings-sub">Select any theme preview to change the map, borders, HUD, and counters live.</p>
           <div class="theme-grid" id="themeGrid"></div>
         </div>
         <div class="settings-section">
@@ -12149,14 +12252,7 @@ create policy "Public insert community_maps" on public.community_maps for insert
         const btn = el('button', `theme-card${active ? ' active' : ''}`);
         btn.type = 'button';
         btn.dataset.themeId = t.id;
-        btn.innerHTML = `
-          ${buildThemePreviewHtml(t.id)}
-          <div class="theme-card-head">
-            <span class="theme-card-title">${esc(t.name)}</span>
-            <span class="theme-card-state">${active ? 'Active' : esc(t.tag)}</span>
-          </div>
-          <p class="theme-card-desc">${esc(t.desc)}</p>
-        `;
+        btn.innerHTML = buildThemePreviewHtml(t, active);
         btn.addEventListener('click', () => {
           applyTheme(t.id, true);
           SFX.click();

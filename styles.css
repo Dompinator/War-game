@@ -3165,25 +3165,9 @@ body:not(.replay-mode) #replayBar {
   color: var(--gold);
   background: var(--gold-soft);
 }
-.btn-settings-menu {
-  flex-direction: column;
-  height: auto;
-  min-height: 44px;
-  padding: 6px 14px;
-  gap: 2px;
-}
-.btn-settings-menu span {
-  font-size: var(--text-md);
-  font-weight: 500;
-  color: var(--paper);
-}
-.btn-settings-menu small {
-  font-size: 11px;
-  color: var(--muted);
-  font-weight: 400;
-}
 
 .sea-texture,
+.land-relief,
 .land-texture,
 .land-shading,
 .coastline-glow {
@@ -3191,120 +3175,161 @@ body:not(.replay-mode) #replayBar {
   pointer-events: none;
 }
 
-/* --- Theme: Hearts of Iron IV --- */
+/* --- Theme: Imperial Theme (Hearts of Iron IV Grand Strategy) --- */
 body.theme-hoi4 {
-  --ink: #101316;
-  --ink-2: #15191d;
+  --ink: #121519;
+  --ink-2: #181c21;
   --sea: #16232f;
-  --panel: #1a1f24;
-  --panel-2: #232931;
-  --line: rgba(208, 178, 114, 0.16);
-  --line-strong: rgba(208, 178, 114, 0.34);
-  --paper: #ebe4d1;
-  --paper-dim: #c7bfa9;
-  --gold: #cfa146;
-  --gold-soft: rgba(207, 161, 70, 0.16);
-  --gold-line: rgba(207, 161, 70, 0.56);
-  --muted: #9aa3aa;
-  --muted-dim: #79838b;
+  --panel: #1c2026;
+  --panel-2: #252b33;
+  --line: rgba(186, 152, 86, 0.2);
+  --line-strong: rgba(186, 152, 86, 0.42);
+  --paper: #ece3cc;
+  --paper-dim: #c8bea7;
+  --gold: #d4a64a;
+  --gold-soft: rgba(212, 166, 74, 0.16);
+  --gold-line: rgba(212, 166, 74, 0.62);
+  --muted: #98a1a8;
+  --muted-dim: #778087;
   --danger: #c6473a;
-  --ally: #68a472;
-  --own: #d8ac4e;
+  --ally: #5da668;
+  --own: #e3b856;
   --radius: 2px;
 }
 body.theme-hoi4 #app {
-  background: radial-gradient(1100px 560px at 20% -10%, rgba(56, 68, 82, 0.32), transparent 72%), var(--ink);
+  background: radial-gradient(1100px 560px at 20% -10%, rgba(56, 68, 82, 0.28), transparent 72%), var(--ink);
 }
 body.theme-hoi4 .hud {
-  background: linear-gradient(180deg, #272d34 0%, #191e23 72%, #13171b 100%);
-  border-bottom: 2px solid #8a6e37;
-  box-shadow: inset 0 -1px 0 rgba(255, 224, 155, 0.14), 0 4px 16px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(180deg, #363d45 0%, #24292f 52%, #191d22 100%);
+  border-bottom: 2px solid #9a7c42;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.65), 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+body.theme-hoi4 .flag-wrap {
+  border: 2px solid #9a7c42;
+  box-shadow: inset 0 0 0 1px #0f1317, 0 2px 6px rgba(0, 0, 0, 0.5);
+  border-radius: 1px;
 }
 body.theme-hoi4 .stat {
-  border-left: 1px solid rgba(255, 255, 255, 0.06);
-  padding-left: 12px;
+  background: linear-gradient(180deg, #0d1013 0%, #15191e 100%);
+  border: 1px solid #3c444d;
+  border-radius: 2px;
+  padding: 3px 9px;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.78), 0 1px 0 rgba(255, 255, 255, 0.05);
 }
-body.theme-hoi4 .stat:first-child { border-left: 0; padding-left: 0; }
 body.theme-hoi4 .rail {
-  background: linear-gradient(180deg, #1d2228, #13171b);
-  border-left: 2px solid #6b562d;
+  background: linear-gradient(180deg, #21262c, #15191e);
+  border-left: 2px solid #7d6435;
 }
 body.theme-hoi4 .dispatch {
-  background: rgba(13, 16, 19, 0.88);
-  border-top: 1px solid rgba(207, 161, 70, 0.28);
+  background: #101418;
+  border-top: 2px solid #5b4928;
 }
 body.theme-hoi4 .btn {
-  background: linear-gradient(180deg, #2d343d, #20262d);
-  border-color: #4c5560;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  background: linear-gradient(180deg, #363e47, #22272d);
+  border-color: #545e6a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 body.theme-hoi4 .btn:hover:not(:disabled) {
-  background: linear-gradient(180deg, #37404b, #262d35);
-  border-color: #8a6e37;
+  background: linear-gradient(180deg, #434d58, #2b323a);
+  border-color: #9a7c42;
 }
-body.theme-hoi4 .btn-primary {
-  background: linear-gradient(180deg, #dfb357, #ab7e28);
-  border-color: #ecc878;
-  color: #1a1306;
+body.theme-hoi4 .btn-primary,
+body.theme-hoi4 .btn-build {
+  background: linear-gradient(180deg, #4a7b41, #2e5228);
+  border-color: #74a868;
+  color: #f1f6ec;
+  box-shadow: inset 0 1px 0 rgba(210, 255, 195, 0.2), 0 2px 5px rgba(0, 0, 0, 0.45);
 }
-body.theme-hoi4 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #eac26b, #bd8d31);
+body.theme-hoi4 .btn-primary:hover:not(:disabled),
+body.theme-hoi4 .btn-build:hover:not(:disabled) {
+  background: linear-gradient(180deg, #578f4d, #386330);
+  border-color: #92c985;
 }
 body.theme-hoi4 .menu-card,
 body.theme-hoi4 .modal-card,
 body.theme-hoi4 .modal-inner,
-body.theme-hoi4 .community-card {
-  background: linear-gradient(180deg, #22272e, #15191e);
-  border: 1px solid #8a6e37;
-  box-shadow: inset 0 1px 0 rgba(255, 224, 155, 0.1), 0 28px 70px rgba(0, 0, 0, 0.7);
+body.theme-hoi4 .community-card,
+body.theme-hoi4 .intel,
+body.theme-hoi4 .alert-card {
+  background: linear-gradient(180deg, #242a31, #161a1f);
+  border: 1px solid #8c703a;
+  box-shadow: inset 0 1px 0 rgba(255, 224, 155, 0.1), 0 28px 70px rgba(0, 0, 0, 0.72);
 }
 body.theme-hoi4 .main-menu,
 body.theme-hoi4 .multi-menu {
-  background: radial-gradient(circle at 50% 35%, #1d242c, #0f1317 75%);
+  background: radial-gradient(circle at 50% 35%, #202730, #0f1318 76%);
 }
 body.theme-hoi4 .sea-texture {
   display: block;
   fill: url(#hoi4PaperTex);
-  opacity: 0.24;
+  opacity: 0.22;
+  mix-blend-mode: overlay;
+}
+body.theme-hoi4 .land-relief {
+  display: block;
+  opacity: 0.72;
   mix-blend-mode: overlay;
 }
 body.theme-hoi4 .land-texture {
   display: block;
   fill: url(#hoi4PaperTex);
-  opacity: 0.56;
-  mix-blend-mode: overlay;
+  opacity: 0.32;
+  mix-blend-mode: multiply;
+}
+body.theme-hoi4 .coastline-glow {
+  display: block;
+  stroke: rgba(112, 176, 214, 0.34);
+  stroke-width: 3.8;
+  vector-effect: non-scaling-stroke;
 }
 body.theme-hoi4 #countryBase,
 body.theme-hoi4 #provinces {
-  filter: saturate(0.84) contrast(1.08);
+  filter: saturate(0.78) contrast(1.14) brightness(0.95);
+}
+body.theme-hoi4 #countryBase path {
+  stroke-width: 3.1;
+  stroke-opacity: 0.94;
+  vector-effect: non-scaling-stroke;
 }
 body.theme-hoi4 #graticule {
-  stroke: rgba(128, 156, 180, 0.22);
-  stroke-width: 0.45;
+  stroke: rgba(132, 162, 188, 0.16);
+  stroke-width: 0.4;
 }
 body.theme-hoi4 #sphere {
-  stroke: #7a6234;
-  stroke-width: 1.1;
+  stroke: #8a6e37;
+  stroke-width: 1.25;
 }
 body.theme-hoi4 #borders {
   stroke: #07090b;
-  stroke-width: 1.45;
+  stroke-width: 1.55;
 }
 body.theme-hoi4 #coastline {
   stroke: #080d12;
-  stroke-width: 0.95;
+  stroke-width: 1.05;
 }
 body.theme-hoi4 #provinces path.prov {
-  stroke: rgba(10, 14, 18, 0.42);
+  stroke: rgba(8, 12, 16, 0.36);
 }
 body.theme-hoi4 .own-outline {
-  stroke: #f2c96b;
+  stroke: #f4cc6c;
   stroke-width: 3.8;
-  filter: drop-shadow(0 0 2px rgba(242, 201, 107, 0.78));
+  filter: drop-shadow(0 0 2px rgba(244, 204, 108, 0.8));
 }
 body.theme-hoi4 .army-mark .flagback {
-  fill: #15181c;
-  stroke: #cfa146;
+  fill: #15191e;
+  stroke: #c49b47;
+  stroke-width: 1.1;
+}
+body.theme-hoi4 .army-mark .cnt {
+  fill: #f2ebd8;
+  stroke: #0b0e12;
+}
+body.theme-hoi4 .city-mark .halo {
+  fill: rgba(212, 166, 74, 0.18);
+  stroke: #e5bb5c;
+}
+body.theme-hoi4 .city-mark .dot {
+  fill: #fff2c6;
 }
 
 /* --- Theme: Realistic --- */
@@ -3372,7 +3397,7 @@ body.theme-realistic .land-shading {
 }
 body.theme-realistic .coastline-glow {
   display: block;
-  stroke: rgba(82, 194, 232, 0.34);
+  stroke: rgba(82, 194, 232, 0.36);
   stroke-width: 2.8;
   vector-effect: non-scaling-stroke;
 }
@@ -3395,9 +3420,285 @@ body.theme-realistic #provinces path.prov {
   stroke: rgba(235, 245, 255, 0.18);
 }
 
-/* --- Settings Modal & Theme Preview Cards --- */
+/* --- Theme: Antique Atlas (18th-Century Parchment & Mahogany) --- */
+body.theme-antique {
+  --ink: #1e130c;
+  --ink-2: #271910;
+  --sea: #ccb688;
+  --panel: #281910;
+  --panel-2: #342116;
+  --line: rgba(220, 178, 108, 0.22);
+  --line-strong: rgba(220, 178, 108, 0.42);
+  --paper: #f6ead2;
+  --paper-dim: #dcc9a5;
+  --gold: #e4b55c;
+  --gold-soft: rgba(228, 181, 92, 0.18);
+  --gold-line: rgba(228, 181, 92, 0.56);
+  --muted: #bfa984;
+  --muted-dim: #9a8360;
+  --danger: #d46b57;
+  --ally: #7eb88c;
+  --own: #f0be5e;
+}
+body.theme-antique #app {
+  background: radial-gradient(1200px 600px at 20% -10%, rgba(126, 78, 38, 0.34), transparent 72%), var(--ink);
+}
+body.theme-antique .hud {
+  background: linear-gradient(180deg, #352115, #21140c);
+  border-bottom: 2px solid #9f7940;
+}
+body.theme-antique .rail {
+  background: linear-gradient(180deg, #2a1a10, #1c110a);
+  border-left: 1px solid #8a6938;
+}
+body.theme-antique .dispatch {
+  background: rgba(22, 13, 8, 0.85);
+}
+body.theme-antique .menu-card,
+body.theme-antique .modal-card,
+body.theme-antique .modal-inner,
+body.theme-antique .community-card {
+  background: linear-gradient(180deg, #311f14, #1e120b);
+  border-color: #9e7840;
+}
+body.theme-antique .main-menu,
+body.theme-antique .multi-menu {
+  background: radial-gradient(circle at 50% 35%, #342114, #170e08 78%);
+}
+body.theme-antique .map-wrap {
+  background: radial-gradient(circle at 50% 45%, #2c1e12, #1a110a);
+}
+body.theme-antique .sea-texture {
+  display: block;
+  fill: url(#antiqueParchmentTex);
+  opacity: 0.78;
+  mix-blend-mode: multiply;
+}
+body.theme-antique .land-texture {
+  display: block;
+  fill: url(#antiqueParchmentTex);
+  opacity: 0.45;
+  mix-blend-mode: multiply;
+}
+body.theme-antique #countryBase,
+body.theme-antique #provinces {
+  filter: sepia(0.34) saturate(0.84) contrast(1.04);
+}
+body.theme-antique #graticule {
+  stroke: rgba(88, 58, 32, 0.32);
+  stroke-width: 0.45;
+}
+body.theme-antique #sphere {
+  stroke: #4c331c;
+  stroke-width: 1.4;
+}
+body.theme-antique .coastline-glow {
+  display: block;
+  stroke: rgba(94, 62, 34, 0.28);
+  stroke-width: 3.2;
+  vector-effect: non-scaling-stroke;
+}
+body.theme-antique #coastline {
+  stroke: #342113;
+  stroke-width: 0.95;
+}
+body.theme-antique #borders {
+  stroke: #2a190d;
+  stroke-width: 1.25;
+}
+body.theme-antique #provinces path.prov {
+  stroke: rgba(66, 42, 22, 0.3);
+}
+body.theme-antique .own-outline {
+  stroke: #b54524;
+  stroke-width: 3.4;
+  filter: drop-shadow(0 0 2px rgba(255, 226, 150, 0.85));
+}
+
+/* --- Theme: Arctic Command (Glacial Frost & Titanium) --- */
+body.theme-arctic {
+  --ink: #0b1622;
+  --ink-2: #0f1e2e;
+  --sea: #11283b;
+  --panel: #122232;
+  --panel-2: #182c40;
+  --line: rgba(154, 212, 245, 0.18);
+  --line-strong: rgba(154, 212, 245, 0.36);
+  --paper: #eef6fc;
+  --paper-dim: #c3daea;
+  --gold: #7fd4ff;
+  --gold-soft: rgba(127, 212, 255, 0.16);
+  --gold-line: rgba(127, 212, 255, 0.52);
+  --muted: #93b3ca;
+  --muted-dim: #7393ab;
+  --danger: #eb736b;
+  --ally: #6fe3ba;
+  --own: #8cd8ff;
+}
+body.theme-arctic #app {
+  background: radial-gradient(1100px 600px at 20% -10%, rgba(56, 120, 168, 0.28), transparent 72%), var(--ink);
+}
+body.theme-arctic .hud {
+  background: linear-gradient(180deg, #172b3e, #0e1b29);
+  border-bottom-color: rgba(140, 212, 252, 0.34);
+}
+body.theme-arctic .rail {
+  background: linear-gradient(180deg, #132537, #0b1723);
+  border-left-color: rgba(140, 212, 252, 0.3);
+}
+body.theme-arctic .dispatch {
+  background: rgba(8, 17, 27, 0.82);
+}
+body.theme-arctic .menu-card,
+body.theme-arctic .modal-card,
+body.theme-arctic .modal-inner,
+body.theme-arctic .community-card {
+  background: linear-gradient(180deg, #172b3f, #0d1a27);
+  border-color: rgba(140, 212, 252, 0.34);
+}
+body.theme-arctic .main-menu,
+body.theme-arctic .multi-menu {
+  background: radial-gradient(circle at 50% 35%, #152d44, #091420 76%);
+}
+body.theme-arctic .sea-texture {
+  display: block;
+  fill: url(#arcticGlacierTex);
+  opacity: 0.24;
+  mix-blend-mode: screen;
+}
+body.theme-arctic .land-texture {
+  display: block;
+  fill: url(#arcticGlacierTex);
+  opacity: 0.62;
+  mix-blend-mode: soft-light;
+}
+body.theme-arctic .land-shading {
+  display: block;
+  fill: url(#arcticGlacierTex);
+  opacity: 0.24;
+  mix-blend-mode: multiply;
+}
+body.theme-arctic .coastline-glow {
+  display: block;
+  stroke: rgba(182, 232, 255, 0.44);
+  stroke-width: 3.4;
+  vector-effect: non-scaling-stroke;
+}
+body.theme-arctic #coastline {
+  stroke: #0b1c2a;
+  stroke-width: 0.9;
+}
+body.theme-arctic #borders {
+  stroke: #0e1b26;
+  stroke-width: 1.15;
+}
+body.theme-arctic #graticule {
+  stroke: rgba(164, 218, 252, 0.18);
+}
+body.theme-arctic #sphere {
+  stroke: rgba(164, 222, 255, 0.48);
+  stroke-width: 1.1;
+}
+body.theme-arctic #countryBase,
+body.theme-arctic #provinces {
+  filter: saturate(0.76) brightness(1.06) contrast(1.05);
+}
+body.theme-arctic #provinces path.prov {
+  stroke: rgba(220, 244, 255, 0.22);
+}
+
+/* --- Theme: War Room CRT (Tactical Radar Grid) --- */
+body.theme-tactical {
+  --ink: #020806;
+  --ink-2: #040d0a;
+  --sea: #030b09;
+  --panel: #05100c;
+  --panel-2: #081812;
+  --line: rgba(52, 228, 160, 0.18);
+  --line-strong: rgba(52, 228, 160, 0.36);
+  --paper: #dffbf0;
+  --paper-dim: #a8dcc6;
+  --gold: #f0b347;
+  --gold-soft: rgba(240, 179, 71, 0.16);
+  --gold-line: rgba(240, 179, 71, 0.55);
+  --muted: #7cb59d;
+  --muted-dim: #558772;
+  --danger: #ff6b5c;
+  --ally: #3de8a5;
+  --own: #f0b347;
+}
+body.theme-tactical #app {
+  background: radial-gradient(1200px 600px at 20% -10%, rgba(20, 96, 68, 0.26), transparent 72%), var(--ink);
+}
+body.theme-tactical .hud {
+  background: linear-gradient(180deg, #071711, #030a07);
+  border-bottom-color: rgba(61, 232, 165, 0.32);
+}
+body.theme-tactical .rail {
+  background: linear-gradient(180deg, #06130e, #030907);
+  border-left-color: rgba(61, 232, 165, 0.3);
+}
+body.theme-tactical .dispatch {
+  background: rgba(2, 8, 6, 0.88);
+}
+body.theme-tactical .menu-card,
+body.theme-tactical .modal-card,
+body.theme-tactical .modal-inner,
+body.theme-tactical .community-card {
+  background: linear-gradient(180deg, #071610, #030b08);
+  border-color: rgba(61, 232, 165, 0.36);
+}
+body.theme-tactical .main-menu,
+body.theme-tactical .multi-menu {
+  background: radial-gradient(circle at 50% 35%, #071913, #020705 76%);
+}
+body.theme-tactical .sea-texture {
+  display: block;
+  fill: url(#tacticalGridTex);
+  opacity: 0.95;
+}
+body.theme-tactical .land-texture {
+  display: block;
+  fill: url(#tacticalGridTex);
+  opacity: 0.72;
+}
+body.theme-tactical #countryBase,
+body.theme-tactical #provinces {
+  filter: saturate(0.72) brightness(0.72) contrast(1.22);
+}
+body.theme-tactical .coastline-glow {
+  display: block;
+  stroke: rgba(46, 232, 162, 0.45);
+  stroke-width: 2.2;
+  vector-effect: non-scaling-stroke;
+}
+body.theme-tactical #coastline {
+  stroke: #34e09e;
+  stroke-width: 0.8;
+}
+body.theme-tactical #borders {
+  stroke: rgba(61, 232, 165, 0.65);
+  stroke-width: 0.95;
+}
+body.theme-tactical #graticule {
+  stroke: rgba(46, 232, 162, 0.16);
+}
+body.theme-tactical #sphere {
+  stroke: rgba(61, 232, 165, 0.48);
+  stroke-width: 1;
+}
+body.theme-tactical #provinces path.prov {
+  stroke: rgba(61, 232, 165, 0.16);
+}
+body.theme-tactical .own-outline {
+  stroke: #f0b347;
+  stroke-width: 3.2;
+  filter: drop-shadow(0 0 3px rgba(240, 179, 71, 0.8));
+}
+
+/* --- Settings Modal & Smooth Full-Button Theme Previews --- */
 .modal-card.settings-card {
-  width: min(820px, 100%);
+  width: min(880px, 100%);
 }
 .settings-section {
   margin-top: var(--space-4);
@@ -3423,49 +3724,50 @@ body.theme-realistic #provinces path.prov {
 }
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin-top: 12px;
 }
-@media (max-width: 740px) {
+@media (max-width: 780px) {
+  .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
   .theme-grid { grid-template-columns: 1fr; }
 }
 .theme-card {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 10px;
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
   text-align: left;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: rgba(255, 255, 255, 0.025);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel);
   color: var(--paper);
+  overflow: hidden;
   cursor: pointer;
-  transition: border-color 160ms var(--ease), background 160ms var(--ease), transform 140ms var(--ease);
+  transition: transform 160ms var(--ease), border-color 160ms var(--ease), box-shadow 160ms var(--ease);
 }
 .theme-card:hover {
   border-color: var(--gold-line);
-  background: rgba(255, 255, 255, 0.05);
   transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
 }
 .theme-card.active {
   border-color: var(--gold);
-  background: var(--gold-soft);
-  box-shadow: 0 0 0 1px var(--gold-line);
+  box-shadow: 0 0 0 1px var(--gold), 0 12px 26px rgba(0, 0, 0, 0.5);
 }
 .theme-preview-box {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 10;
-  border-radius: 2px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.14);
   display: flex;
   flex-direction: column;
 }
 .tp-hud {
-  height: 18px;
-  padding: 0 7px;
+  height: 20px;
+  padding: 0 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3479,16 +3781,49 @@ body.theme-realistic #provinces path.prov {
   color: #ece5d5;
 }
 .tp-hud.hoi4 {
-  background: linear-gradient(180deg, #272d34, #171b20);
-  border-bottom: 1.5px solid #8a6e37;
-  color: #ebe4d1;
+  background: linear-gradient(180deg, #353c44, #1b2026);
+  border-bottom: 2px solid #9a7c42;
+  color: #ece3cc;
 }
 .tp-hud.realistic {
   background: linear-gradient(180deg, #0b1b2b, #07121d);
   border-bottom: 1px solid rgba(125, 184, 224, 0.28);
   color: #edf3f8;
 }
-.tp-hud-gold { color: #d8a648; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tp-hud.antique {
+  background: linear-gradient(180deg, #352115, #21140c);
+  border-bottom: 1.5px solid #9f7940;
+  color: #f6ead2;
+}
+.tp-hud.arctic {
+  background: linear-gradient(180deg, #172b3e, #0e1b29);
+  border-bottom: 1px solid rgba(140, 212, 252, 0.34);
+  color: #eef6fc;
+}
+.tp-hud.tactical {
+  background: linear-gradient(180deg, #071711, #030a07);
+  border-bottom: 1px solid rgba(61, 232, 165, 0.34);
+  color: #dffbf0;
+}
+.tp-hud-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tp-hud-gold {
+  color: #d8a648;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tp-hud.hoi4 .tp-hud-gold {
+  background: #101418;
+  border: 1px solid #3f4750;
+  padding: 1px 5px;
+  border-radius: 1px;
+  color: #e4b856;
+}
+.tp-hud.arctic .tp-hud-gold { color: #7fd4ff; }
+.tp-hud.tactical .tp-hud-gold { color: #3de8a5; }
 .tp-map {
   position: relative;
   flex: 1 1 auto;
@@ -3500,6 +3835,18 @@ body.theme-realistic #provinces path.prov {
   height: 100%;
   display: block;
 }
+.theme-card-scrim {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 20px 10px 8px;
+  background: linear-gradient(180deg, rgba(4, 9, 10, 0) 0%, rgba(4, 9, 10, 0.78) 48%, rgba(4, 9, 10, 0.94) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+}
 .theme-card-head {
   display: flex;
   align-items: baseline;
@@ -3508,23 +3855,28 @@ body.theme-realistic #provinces path.prov {
 }
 .theme-card-title {
   font-family: 'Instrument Serif', Georgia, serif;
-  font-size: 20px;
-  line-height: 1.1;
-  color: var(--paper);
+  font-size: 19px;
+  line-height: 1.08;
+  color: #f4eedf;
 }
 .theme-card-state {
-  font-size: 11px;
-  color: var(--muted);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #b7c2be;
   white-space: nowrap;
 }
 .theme-card.active .theme-card-state {
-  color: var(--gold);
+  color: #f0c25c;
   font-weight: 600;
 }
-.theme-card-desc {
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.45;
+.theme-card-sub {
+  font-size: 10.5px;
+  color: #c2cbc7;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .settings-row {
   display: flex;
@@ -3547,8 +3899,4 @@ body.theme-realistic #provinces path.prov {
   font-size: 11.5px;
   color: var(--muted);
 }
-
-
-
-
 
